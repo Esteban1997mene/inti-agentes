@@ -1,14 +1,44 @@
-"""INTI Agentes: elige un especialista y conversa con él."""
+"""INTI Agentes: especialistas con IA para Intiled."""
 
 import hmac
 
 import streamlit as st
 
-from motor import crear_word, explicar_error, leer_documento, responder, unir_documentos
+import conocimiento as base
+import ia
+from motor import crear_word, leer_documento
 from perfiles import PERFILES, REGLAS_COMUNES
 
-st.set_page_config(page_title="INTI Agentes", page_icon=":material/solar_power:", layout="centered")
+st.set_page_config(page_title="INTI Agentes", page_icon=":material/wb_sunny:", layout="centered")
 
+FORMATOS = ["pdf", "docx", "xlsx", "csv", "txt", "md"]
+VEREDICTOS = {
+    "CONFIRMADA": ("green", ":material/verified:", "Sin errores detectados"),
+    "CON OBSERVACIONES": ("orange", ":material/rule:", "Con observaciones"),
+    "NO CONFIABLE": ("red", ":material/report:", "No confiable"),
+    "SIN VEREDICTO": ("gray", ":material/help:", "Sin veredicto claro"),
+}
+
+st.html("""<style>
+  [data-testid="stMainBlockContainer"] { max-width: 54rem; padding-top: 3.5rem; }
+  h1 { letter-spacing: -0.02em; text-wrap: balance; }
+  [class*="st-key-tarjeta_"] { background: #fff; transition: border-color .15s, box-shadow .15s; }
+  [class*="st-key-tarjeta_"]:hover { border-color: #0E6B5C; box-shadow: 0 4px 16px rgba(15,59,52,.08); }
+  [data-testid="stChatMessage"] { background: transparent; padding-inline: 0; }
+  [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) { background: #EDF3F0; padding-inline: 1rem; }
+  [class*="st-key-tarjeta_"] > [data-testid="stElementContainer"]:last-child { margin-top: auto; }
+</style>""")
+
+
+LOGO = """<svg xmlns="http://www.w3.org/2000/svg" width="190" height="36" viewBox="0 0 190 36">
+<circle cx="16" cy="18" r="6.5" fill="{sol}"/>
+<g stroke="{sol}" stroke-width="2.4" stroke-linecap="round"><path d="M16 3v4M16 29v4M1 18h4M27 18h4M5.4 7.4l2.8 2.8M23.8 25.8l2.8 2.8M5.4 28.6l2.8-2.8M23.8 10.2l2.8-2.8"/></g>
+<text x="42" y="25" font-family="Figtree, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="{texto}">INTI Agentes</text></svg>"""
+st.logo(LOGO.format(sol="#F2B53C", texto="#FFFFFF"), size="large",
+        icon_image=LOGO.format(sol="#D9971A", texto="#16302B"))
+
+
+# ---------- Configuración ----------
 
 def secreto(nombre, defecto=""):
     try:
@@ -17,14 +47,24 @@ def secreto(nombre, defecto=""):
         return defecto
 
 
-CLAVE_GEMINI = secreto("GEMINI_API_KEY")
 CLAVE_ACCESO = secreto("CLAVE_ACCESO")
-MODELO = secreto("MODELO", "gemini-3.8-flash")
-MODELO_BUSQUEDA = secreto("MODELO_BUSQUEDA", "gemini-2.5-flash-lite")
+TOKEN = secreto("GITHUB_TOKEN")
+REPO = secreto("REPO_CONOCIMIENTO").removeprefix("https://github.com/").strip("/")
+CLAVES = {i: secreto(d["secreto"]) for i, d in ia.IAS.items()}
+MODELOS = {i: secreto(d["ajuste"], d["modelo"]) for i, d in ia.IAS.items()}
+DISPONIBLES = [i for i in ia.IAS if CLAVES[i]]
+PERMANENTE = bool(TOKEN and REPO)
+SECCIONES = {base.GENERAL: "Toda la empresa", **{c: p["nombre"] for c, p in PERFILES.items()}}
 
 estado = st.session_state
-estado.setdefault("perfil", None)
 estado.setdefault("chats", {p: [] for p in PERFILES})
+estado.setdefault("adjuntos", {p: {} for p in PERFILES})
+estado.setdefault("pendiente", {})
+estado.setdefault("temporal", {s: [] for s in SECCIONES})
+
+
+def nombre_ia(i):
+    return ia.IAS[i]["nombre"]
 
 
 def mostrar(texto):
@@ -32,11 +72,17 @@ def mostrar(texto):
     return texto.replace("$", "\\$")
 
 
+def avisar(texto):
+    """Mensaje breve que sobrevive a la recarga de la pantalla."""
+    estado.aviso = texto
+
+
 def pedir_acceso():
-    if not CLAVE_GEMINI or estado.get("autorizado"):
+    if not (DISPONIBLES or PERMANENTE) or estado.get("autorizado"):
         return
     if not CLAVE_ACCESO:
-        st.error("Falta CLAVE_ACCESO en los Secrets. Sin ella, cualquiera con el enlace gastaría tu cupo de Gemini.")
+        st.error("Falta CLAVE_ACCESO en los Secrets. Sin ella, cualquiera con el enlace podría "
+                 "ver tus documentos y gastar tu cupo.")
         st.stop()
     st.title("INTI Agentes")
     with st.form("acceso"):
@@ -49,132 +95,428 @@ def pedir_acceso():
     st.stop()
 
 
-def abrir(perfil):
-    estado.perfil = perfil
+# ---------- Base de conocimiento ----------
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _comprobar(token, repo):
+    base.comprobar(token, repo)
 
 
-def pantalla_inicio():
-    st.title("INTI Agentes")
-    st.write("¿Con qué especialista quieres trabajar?")
+@st.cache_data(ttl=300, show_spinner="Leyendo la base de conocimiento…")
+def _listar(token, repo, seccion):
+    return base.listar(token, repo, seccion)
+
+
+def leer_base(seccion):
+    if not PERMANENTE:
+        return estado.temporal[seccion]
+    _comprobar(TOKEN, REPO)
+    return _listar(TOKEN, REPO, seccion)
+
+
+def guardar_en_base(seccion, tipo, nombre, texto):
+    """Guarda un elemento. Un documento con el mismo nombre se reemplaza."""
+    elemento = base.nuevo(tipo, nombre, texto)
+    anterior = next((e for e in leer_base(seccion)
+                     if tipo == "doc" and e["tipo"] == "doc" and e["nombre"] == nombre), None)
+    if PERMANENTE:
+        base.guardar(TOKEN, REPO, seccion, elemento, anterior)
+        _listar.clear(TOKEN, REPO, seccion)
+    else:
+        if anterior:
+            estado.temporal[seccion].remove(anterior)
+        estado.temporal[seccion].append(elemento)
+
+
+def borrar_de_base(seccion, elemento):
+    if PERMANENTE:
+        base.eliminar(TOKEN, REPO, elemento)
+        _listar.clear(TOKEN, REPO, seccion)
+    else:
+        estado.temporal[seccion].remove(elemento)
+
+
+def conocimiento_de(perfil):
+    """Documentos y lecciones que usa un especialista: los suyos y los de toda la empresa."""
+    elementos = leer_base(perfil) + leer_base(base.GENERAL)
+    documentos = [(e["nombre"], e["texto"]) for e in elementos if e["tipo"] == "doc"]
+    lecciones = [e["texto"] for e in sorted(elementos, key=lambda e: e["fecha"], reverse=True)
+                 if e["tipo"] == "lec"]
+    return documentos, lecciones
+
+
+def contar(elementos):
+    d = sum(e["tipo"] == "doc" for e in elementos)
+    n = len(elementos) - d
+    return f"{d} documento{'s' * (d != 1)} · {n} {'lección' if n == 1 else 'lecciones'}"
+
+
+def leer_archivo(archivo):
+    """Devuelve el texto del archivo, o None si no se puede usar (y explica por qué)."""
+    try:
+        texto = leer_documento(archivo.name, archivo.getvalue())
+    except Exception:
+        st.error(f"No se pudo abrir {archivo.name}. Puede estar dañado o protegido.")
+        return None
+    if not texto.strip():
+        st.warning(f"{archivo.name} no tiene texto legible. Si es un escaneo, primero pásalo por OCR.")
+        return None
+    return texto
+
+
+# ---------- Página: inicio ----------
+
+def pagina_inicio():
+    st.title("¿Con quién trabajamos hoy?", anchor=False)
+    st.write("Cada especialista conoce su área y consulta los documentos y lecciones que le cargues.")
     claves = list(PERFILES)
     for inicio in range(0, len(claves), 2):
-        for columna, clave in zip(st.columns(2), claves[inicio:inicio + 2]):
+        for columna, clave in zip(st.columns(2, gap="medium"), claves[inicio:inicio + 2]):
             p = PERFILES[clave]
-            with columna.container(border=True, height="stretch"):
-                st.subheader(f"{p['icono']} {p['nombre']}", anchor=False)
+            with columna.container(border=True, height="stretch", key=f"tarjeta_{clave}"):
+                st.subheader(f":primary[{p['icono']}] {p['nombre']}", anchor=False)
                 st.write(p["descripcion"])
-                texto = "Continuar conversación" if estado.chats[clave] else "Consultar"
-                st.button(texto,
-                          key=f"abrir_{clave}", on_click=abrir, args=(clave,), width="stretch")
-
-
-def panel_lateral(clave):
-    """Muestra opciones del chat. Devuelve (documentos, buscar)."""
-    with st.sidebar:
-        st.button("Cambiar de especialista", icon=":material/arrow_back:",
-                  on_click=abrir, args=(None,), width="stretch")
-        archivos = st.file_uploader(
-            "Documentos de consulta", type=["pdf", "docx", "xlsx", "csv", "txt", "md"],
-            accept_multiple_files=True, key=f"docs_{clave}",
-        )
-        documentos = {}
-        cache = estado.setdefault("textos", {})
-        for a in archivos:
-            if a.file_id not in cache:
                 try:
-                    cache[a.file_id] = leer_documento(a.name, a.getvalue())
-                except Exception:
-                    cache[a.file_id] = None
-            texto = cache[a.file_id]
-            if texto is None:
-                st.error(f"No se pudo abrir {a.name}. Puede estar dañado o protegido.")
-            elif not texto.strip():
-                st.warning(f"{a.name} no tiene texto legible. Si es un escaneo, primero pásalo por OCR.")
-            else:
-                documentos[a.name] = texto
-        unido, recortado = unir_documentos(documentos)
-        if recortado:
-            st.warning("Los documentos son muy largos: solo se leerá la primera parte. Quita alguno.")
-        buscar = st.toggle("Buscar en internet", key=f"buscar_{clave}", disabled=not CLAVE_GEMINI)
-        if estado.chats[clave] and st.button("Borrar conversación", icon=":material/delete:", width="stretch"):
-            estado.chats[clave] = []
-            st.rerun()
-    return unido, buscar
+                    st.caption(contar(leer_base(clave)))
+                except base.ErrorConocimiento:
+                    st.caption("Base de conocimiento sin conexión")
+                texto = "Continuar conversación" if estado.chats[clave] else "Consultar"
+                if st.button(texto, key=f"abrir_{clave}", width="stretch"):
+                    st.switch_page(PAGINAS[clave])
 
 
-def respuesta_demo(perfil, documentos):
-    leidos = f"\n\nLeí {len(documentos):,} caracteres de tus documentos.".replace(",", ".") if documentos else ""
-    yield (f"**Modo demostración.** Aquí respondería el especialista {perfil['nombre']}. "
-           "Para recibir respuestas reales, agrega GEMINI_API_KEY y CLAVE_ACCESO "
-           f"en los Secrets de Streamlit.{leidos}")
+# ---------- Página: conversación ----------
+
+def pintar_revision(r):
+    color, icono, titulo = VEREDICTOS[r["veredicto"]]
+    with st.expander(f":{color}[{icono} {titulo}] según {nombre_ia(r['ia'])}",
+                     expanded=r["veredicto"] in ("CON OBSERVACIONES", "NO CONFIABLE")):
+        st.markdown(mostrar(r["texto"] or "No encontró nada que corregir."))
+        if r["parcial"]:
+            st.caption("Esta IA revisó con fragmentos de los documentos, no con el texto completo.")
 
 
-def pintar_mensaje(m, clave, n):
-    with st.chat_message(m["rol"], avatar=PERFILES[clave]["icono"] if m["rol"] == "assistant" else None):
+def pintar_mensaje(perfil, m, n, ultimo):
+    es_ia = m["rol"] == "assistant"
+    with st.chat_message(m["rol"], avatar=PERFILES[perfil]["icono"] if es_ia else ":material/person:"):
         st.markdown(mostrar(m["texto"]))
-        if m["rol"] == "assistant":
-            if m.get("fuentes"):
-                with st.expander("Fuentes consultadas"):
-                    for url, titulo in m["fuentes"].items():
-                        st.markdown(f"- [{titulo}]({url})")
-            st.download_button("Descargar en Word", crear_word(m["texto"]), f"{clave}_{n}.docx",
-                               key=f"word_{clave}_{n}", icon=":material/download:")
+        if not es_ia:
+            return
+        for r in m.get("revisiones", []):
+            pintar_revision(r)
+        if m.get("internas") or m.get("web"):
+            with st.expander(":material/menu_book: Material consultado"):
+                for f in m.get("internas", []):
+                    st.markdown(f"- {mostrar(f)}")
+                for url, titulo in m.get("web", {}).items():
+                    st.markdown(f"- [{titulo}]({url})")
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.download_button("Word", crear_word(m["texto"]), f"{perfil}_{n}.docx",
+                               key=f"word_{perfil}_{n}", icon=":material/download:")
+            with st.popover("Enseñar", icon=":material/school:"):
+                with st.form(f"ensenar_{perfil}_{n}", border=False, clear_on_submit=True):
+                    leccion = st.text_area(
+                        "¿Qué debe hacer distinto la próxima vez?",
+                        placeholder="Ejemplo: en nuestros informes el avance siempre va en porcentaje y en valor.")
+                    if st.form_submit_button("Guardar lección", type="primary") and leccion.strip():
+                        try:
+                            guardar_en_base(perfil, "lec", leccion.strip()[:60], leccion.strip())
+                            avisar("Lección guardada. Se aplicará desde la próxima respuesta.")
+                            st.rerun()
+                        except base.ErrorConocimiento as error:
+                            st.error(str(error))
+            con_problemas = [r for r in m.get("revisiones", []) if r["veredicto"] != "CONFIRMADA" and r["texto"]]
+            if ultimo and con_problemas and st.button("Corregir", key=f"corregir_{perfil}_{n}",
+                                                      icon=":material/auto_fix_high:", type="primary"):
+                estado.pendiente[perfil] = {
+                    "texto": "Corrige tu respuesta con las observaciones de la revisión.",
+                    "detalle": "Evalúa cada observación. Aplica las que sean correctas, explica brevemente "
+                               "las que no, y entrega la respuesta completa corregida.\n\n"
+                               + "\n\n".join(r["texto"] for r in con_problemas),
+                }
+                st.rerun()
+            if m.get("ia"):
+                st.caption(f"Respondió {nombre_ia(m['ia'])}")
 
 
-def pantalla_chat(clave):
-    perfil = PERFILES[clave]
-    chat = estado.chats[clave]
-    documentos, buscar = panel_lateral(clave)
-
-    st.title(f"{perfil['icono']} {perfil['nombre']}", anchor=False)
-    st.caption(perfil["descripcion"] + " Las respuestas son borradores: revísalas antes de usarlas.")
-
-    pregunta = st.chat_input(f"Escribe tu consulta para {perfil['nombre']}")
-    ejemplos = st.empty()
-    if not chat and not pregunta:
-        with ejemplos.container():
-            for i, ejemplo in enumerate(perfil["ejemplos"]):
-                if st.button(ejemplo, key=f"ej_{clave}_{i}", width="stretch"):
-                    pregunta = ejemplo
-    if pregunta:
-        ejemplos.empty()
-
-    for n, m in enumerate(chat):
-        pintar_mensaje(m, clave, n)
-    if not pregunta:
-        return
-
-    chat.append({"rol": "user", "texto": pregunta})
-    pintar_mensaje(chat[-1], clave, len(chat) - 1)
-    fuentes, texto = {}, ""
-    try:
-        with st.chat_message("assistant", avatar=perfil["icono"]):
-            espacio = st.empty()
-            espacio.caption("Pensando…")
-            if CLAVE_GEMINI:
-                partes = responder(
-                    CLAVE_GEMINI, MODELO_BUSQUEDA if buscar else MODELO,
-                    REGLAS_COMUNES + perfil["instrucciones"], chat, documentos, buscar, fuentes)
+def opciones_chat(perfil):
+    """Opciones en la barra lateral. Devuelve (ia que responde, revisoras, buscar en internet)."""
+    with st.sidebar:
+        principal, revisoras, buscar = None, [], False
+        if DISPONIBLES:
+            principal = st.selectbox("Responde", DISPONIBLES, format_func=nombre_ia, key="principal")
+            otras = [i for i in DISPONIBLES if i != principal]
+            if otras:
+                revisoras = st.pills("Verifican la respuesta", otras, selection_mode="multi",
+                                     format_func=nombre_ia, default=otras[:1], key=f"revisoras_{principal}")
             else:
-                partes = respuesta_demo(perfil, documentos)
-            for parte in partes:
+                st.caption("Conecta otra IA para verificar las respuestas.")
+            if principal == "gemini":
+                buscar = st.toggle("Buscar en internet", key="buscar")
+        if estado.adjuntos[perfil]:
+            st.caption("Adjuntos de esta conversación")
+            for nombre in list(estado.adjuntos[perfil]):
+                if st.button(nombre, key=f"quitar_{perfil}_{nombre}", icon=":material/close:",
+                             width="stretch", help="Quitar de la conversación"):
+                    del estado.adjuntos[perfil][nombre]
+                    st.rerun()
+        if estado.chats[perfil] and st.button("Nueva conversación", icon=":material/edit_square:", width="stretch"):
+            estado.chats[perfil], estado.adjuntos[perfil] = [], {}
+            st.rerun()
+    return principal, revisoras, buscar
+
+
+def responder(perfil, entrada, principal, revisoras, buscar):
+    """Genera la respuesta, la muestra mientras se escribe y la manda a revisar."""
+    p, chat = PERFILES[perfil], estado.chats[perfil]
+    try:
+        documentos, lecciones = conocimiento_de(perfil)
+    except base.ErrorConocimiento as error:
+        documentos, lecciones = [], []
+        avisar(f"Respondí sin la base de conocimiento. {error}")
+    adjuntos = list(estado.adjuntos[perfil].items())
+
+    chat.append({"rol": "user", **entrada})
+    pintar_mensaje(perfil, chat[-1], len(chat) - 1, False)
+
+    with st.chat_message("assistant", avatar=p["icono"]):
+        espacio = st.empty()
+        if not principal:
+            chat.append({"rol": "assistant", "internas": [n for n, _ in adjuntos + documentos], "texto": (
+                f"**Modo demostración.** Aquí respondería el especialista {p['nombre']}. "
+                "Conecta al menos una IA en la página Conexiones para recibir respuestas reales.")})
+            return True
+
+        instrucciones = REGLAS_COMUNES + p["instrucciones"]
+        if lecciones:
+            instrucciones += "\nLecciones de Intiled:\n" + "\n".join(f"- {x}" for x in lecciones)[:12_000]
+        # La pregunta anterior ayuda a buscar cuando la nueva es corta ("¿y el plazo?").
+        consulta = " ".join(m["texto"] for m in chat if m["rol"] == "user" and "detalle" not in m)
+        consulta = consulta[-1500:]
+        datos = ia.IAS[principal]
+        contexto, internas, completo = base.armar_contexto(consulta, adjuntos, documentos, datos["contexto"])
+        historial = ia.recortar_historial(
+            [{"rol": m["rol"], "texto": m["texto"] + ("\n\n" + m["detalle"] if "detalle" in m else "")}
+             for m in chat], datos["historial"])
+        if contexto:
+            historial = [{"rol": "user", "texto": "Documentos de consulta:\n\n" + contexto},
+                         {"rol": "assistant", "texto": "Recibidos."}, *historial]
+        modelo = secreto("MODELO_BUSQUEDA", ia.MODELO_BUSQUEDA) if buscar else MODELOS[principal]
+        texto, web = "", {}
+        espacio.caption(f"{nombre_ia(principal)} está preparando la respuesta…")
+        try:
+            for parte in ia.generar(principal, CLAVES[principal], modelo, instrucciones, historial, buscar, web):
                 texto += parte
                 espacio.markdown(mostrar(texto))
-            if not texto:
+            if not texto.strip():
                 raise ValueError("respuesta vacía")
-    except Exception as error:
-        chat.pop()  # la pregunta sin respuesta no se guarda en el historial
-        espacio.empty()
-        st.error(explicar_error(error))
-        return
-    chat.append({"rol": "assistant", "texto": texto, "fuentes": fuentes})
-    st.rerun()
+        except Exception as error:
+            chat.pop()  # la pregunta sin respuesta no se guarda en el historial
+            espacio.empty()
+            st.error(ia.explicar_error(error, nombre_ia(principal)))
+            return False
+        mensaje = {"rol": "assistant", "texto": texto, "ia": principal, "internas": internas,
+                   "web": web, "revisiones": []}
+        chat.append(mensaje)
 
+        fallas = []
+        for revisora in revisoras:
+            with st.spinner(f"{nombre_ia(revisora)} está verificando la respuesta…"):
+                contexto_r, _, completo_r = base.armar_contexto(
+                    consulta + " " + texto[:1500], adjuntos, documentos, ia.IAS[revisora]["contexto"])
+                try:
+                    veredicto, observaciones = ia.revisar(
+                        revisora, CLAVES[revisora], MODELOS[revisora], entrada["texto"], texto, contexto_r)
+                    mensaje["revisiones"].append({"ia": revisora, "veredicto": veredicto,
+                                                  "texto": observaciones, "parcial": not completo_r})
+                except Exception as error:
+                    fallas.append("Respuesta sin verificar. " + ia.explicar_error(error, nombre_ia(revisora)))
+        if fallas:
+            avisar(" ".join(fallas))
+    return True
+
+
+def pagina_chat(perfil):
+    p, chat = PERFILES[perfil], estado.chats[perfil]
+    principal, revisoras, buscar = opciones_chat(perfil)
+
+    st.title(f":primary[{p['icono']}] {p['nombre']}", anchor=False)
+    escrito = st.chat_input(f"Escribe tu consulta o adjunta documentos para {p['nombre']}",
+                            accept_file="multiple", file_type=FORMATOS, key=f"entrada_{perfil}")
+    entrada = estado.pendiente.pop(perfil, None)
+    if escrito:
+        for archivo in escrito.files:
+            if (texto := leer_archivo(archivo)) is not None:
+                estado.adjuntos[perfil][archivo.name] = texto
+        if escrito.text.strip():
+            entrada = {"texto": escrito.text.strip()}
+        elif estado.adjuntos[perfil]:
+            entrada = {"texto": "Revisa lo que adjunté: resume lo esencial y señala lo que requiere atención."}
+
+    if not chat and not entrada:
+        st.write(p["descripcion"])
+        st.caption("Las respuestas son borradores. Revísalas antes de firmarlas, enviarlas o comprometer dinero.")
+        st.write("")
+        for i, ejemplo in enumerate(p["ejemplos"]):
+            if st.button(ejemplo, key=f"ejemplo_{perfil}_{i}", icon=":material/arrow_forward:", width="stretch"):
+                estado.pendiente[perfil] = {"texto": ejemplo}
+                st.rerun()
+    for n, m in enumerate(chat):
+        pintar_mensaje(perfil, m, n, n == len(chat) - 1 and not entrada)
+    if entrada and responder(perfil, entrada, principal, revisoras, buscar):
+        st.rerun()
+
+
+# ---------- Página: conocimiento ----------
+
+def pagina_conocimiento():
+    st.title("Conocimiento", anchor=False)
+    st.write("Enséñales a los especialistas cómo trabaja Intiled. Ellos consultan este material en cada respuesta.")
+    if not PERMANENTE:
+        st.info("Lo que cargues ahora se borra al recargar la página. En Conexiones se activa el guardado permanente.",
+                icon=":material/info:")
+    if CLAVES["gemini"] and secreto("GEMINI_PLAN").lower() != "pago":
+        st.warning("Con el plan gratuito de Gemini, Google puede usar lo que envías para mejorar sus productos. "
+                   "No cargues contratos, datos personales ni información confidencial.", icon=":material/lock_open:")
+
+    seccion = st.segmented_control("¿Quién lo usará?", list(SECCIONES), format_func=SECCIONES.get,
+                                   default=base.GENERAL, required=True, key="seccion")
+    try:
+        elementos = leer_base(seccion)
+    except base.ErrorConocimiento as error:
+        st.error(str(error))
+        return
+
+    documentos = [e for e in elementos if e["tipo"] == "doc"]
+    lecciones = [e for e in elementos if e["tipo"] == "lec"]
+    pestana_doc, pestana_lec, pestana_prueba = st.tabs(
+        [f"Documentos ({len(documentos)})", f"Lecciones ({len(lecciones)})", "Probar"])
+
+    with pestana_doc:
+        with st.form(f"subir_{seccion}", clear_on_submit=True, border=False):
+            archivos = st.file_uploader("Contratos, informes, formatos, manuales o presupuestos",
+                                        type=FORMATOS, accept_multiple_files=True)
+            if st.form_submit_button("Guardar documentos", type="primary") and archivos:
+                guardados = 0
+                try:
+                    for archivo in archivos:
+                        if (texto := leer_archivo(archivo)) is not None:
+                            with st.spinner(f"Guardando {archivo.name}…"):
+                                guardar_en_base(seccion, "doc", archivo.name, texto)
+                            guardados += 1
+                except base.ErrorConocimiento as error:
+                    st.error(str(error))
+                if guardados == len(archivos):
+                    avisar(f"{guardados} documento{'s' * (guardados != 1)} en la base de conocimiento.")
+                    st.rerun()
+                elif guardados:
+                    st.success(f"Se guardaron {guardados} de {len(archivos)} documentos.")
+        lista_elementos(seccion, documentos, "Todavía no hay documentos aquí.")
+
+    with pestana_lec:
+        with st.form(f"leccion_{seccion}", clear_on_submit=True, border=False):
+            texto = st.text_area("Escribe un criterio, una regla o una corrección",
+                                 placeholder="Ejemplo: todo oficio lleva el número de contrato en el asunto.")
+            if st.form_submit_button("Guardar lección", type="primary") and texto.strip():
+                try:
+                    guardar_en_base(seccion, "lec", texto.strip()[:60], texto.strip())
+                    avisar("Lección guardada.")
+                    st.rerun()
+                except base.ErrorConocimiento as error:
+                    st.error(str(error))
+        lista_elementos(seccion, lecciones, "Todavía no hay lecciones aquí.")
+
+    with pestana_prueba:
+        consulta = st.text_input("Escribe una pregunta para ver qué encontraría el especialista",
+                                 key=f"prueba_{seccion}")
+        if consulta:
+            hallados = base.buscar(consulta, [(d["nombre"], d["texto"]) for d in documentos], 6000)
+            for nombre, lugar, cuerpo in hallados[:4]:
+                with st.container(border=True):
+                    st.markdown(f"**{mostrar(nombre)}**" + (f" · {lugar}" if lugar else ""))
+                    st.text(cuerpo[:500] + ("…" if len(cuerpo) > 500 else ""))
+            if not hallados:
+                st.write("No encontró nada relacionado en estos documentos. Prueba con otras palabras o carga más material.")
+
+
+def lista_elementos(seccion, elementos, vacio):
+    if not elementos:
+        st.caption(vacio)
+    for e in sorted(elementos, key=lambda e: e["fecha"], reverse=True):
+        with st.container(border=True, horizontal=True, vertical_alignment="center"):
+            texto = e["nombre"] if e["tipo"] == "doc" else e["texto"]
+            st.markdown(f"{mostrar(texto)}  \n:small[:gray[Actualizado el {e['fecha']}]]", width="stretch")
+            with st.popover("", icon=":material/delete:", help="Eliminar"):
+                st.write("¿Eliminar este elemento? Los especialistas dejarán de usarlo.")
+                if st.button("Eliminar", key=f"eliminar_{seccion}_{e['id']}", type="primary"):
+                    try:
+                        borrar_de_base(seccion, e)
+                        avisar("Elemento eliminado.")
+                        st.rerun()
+                    except base.ErrorConocimiento as error:
+                        st.error(str(error))
+
+
+# ---------- Página: conexiones ----------
+
+def pagina_conexiones():
+    st.title("Conexiones", anchor=False)
+    st.write("Una IA responde y otra verifica. Con dos conectadas ya funciona.")
+    for i, d in ia.IAS.items():
+        with st.container(border=True, horizontal=True, vertical_alignment="center"):
+            situacion = ":green[Conectada]" if CLAVES[i] else ":gray[Sin conectar]"
+            st.markdown(f"**{d['nombre']}** · {situacion}  \n:small[{d['costo']} · {MODELOS[i]}]", width="stretch")
+            if not CLAVES[i]:
+                st.link_button("Obtener clave", d["pagina"])
+            elif st.button("Probar", key=f"probar_{i}"):
+                try:
+                    with st.spinner("Probando…"):
+                        "".join(ia.generar(i, CLAVES[i], MODELOS[i], "Responde solo: listo",
+                                           [{"rol": "user", "texto": "Prueba de conexión"}]))
+                    avisar(f"{d['nombre']} responde correctamente.")
+                    st.rerun()
+                except Exception as error:
+                    st.error(ia.explicar_error(error, d["nombre"]))
+
+    st.subheader("Guardado permanente", anchor=False)
+    if PERMANENTE:
+        try:
+            _comprobar(TOKEN, REPO)
+            st.success(f"Activo en el repositorio privado {REPO}.")
+        except base.ErrorConocimiento as error:
+            st.error(str(error))
+    else:
+        st.markdown(
+            "1. En GitHub, crea un repositorio **privado** llamado `inti-conocimiento`.\n"
+            "2. Ve a **Settings > Developer settings > Personal access tokens > Fine-grained tokens** y genera uno.\n"
+            "3. Dale acceso solo a ese repositorio, con permiso **Contents: Read and write**.\n"
+            "4. Copia el token en los Secrets.")
+    st.subheader("Dónde van las claves", anchor=False)
+    st.write("En Streamlit, abre **Manage app > ⋮ > Settings > Secrets**. Agrega solo las que uses y nunca las subas a GitHub.")
+    st.code('CLAVE_ACCESO = "una-clave-para-tu-equipo"\n'
+            'GEMINI_API_KEY = "..."\nGROQ_API_KEY = "..."\n'
+            'OPENAI_API_KEY = "..."\nANTHROPIC_API_KEY = "..."\n'
+            'GITHUB_TOKEN = "..."\nREPO_CONOCIMIENTO = "tu-usuario/inti-conocimiento"', language="toml")
+
+
+# ---------- Navegación ----------
+
+def crear_pagina_chat(perfil):
+    return st.Page(lambda: pagina_chat(perfil), title=PERFILES[perfil]["nombre"],
+                   icon=PERFILES[perfil]["icono"], url_path=perfil)
+
+
+PAGINAS = {p: crear_pagina_chat(p) for p in PERFILES}
+INICIO = st.Page(pagina_inicio, title="Inicio", icon=":material/home:", default=True)
+AJUSTES = [
+    st.Page(pagina_conocimiento, title="Conocimiento", icon=":material/library_books:", url_path="conocimiento"),
+    st.Page(pagina_conexiones, title="Conexiones", icon=":material/hub:", url_path="conexiones"),
+]
 
 pedir_acceso()
-if estado.perfil:
-    pantalla_chat(estado.perfil)
-else:
-    pantalla_inicio()
-if not CLAVE_GEMINI:
-    st.sidebar.info("Modo demostración: todavía no hay conexión con Gemini.")
+actual = st.navigation({"": [INICIO], "Especialistas": list(PAGINAS.values()), "Configuración": AJUSTES})
+if aviso := estado.pop("aviso", None):
+    st.toast(aviso, duration="long")
+if not DISPONIBLES:
+    st.sidebar.caption("Modo demostración: todavía no hay ninguna IA conectada.")
+actual.run()
