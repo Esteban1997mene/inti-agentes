@@ -1,0 +1,23 @@
+[server]
+maxUploadSize = 25
+
+[theme]
+base = "light"
+primaryColor = "#0E6B5C"
+backgroundColor = "#FBFCFB"
+secondaryBackgroundColor = "#EDF3F0"
+textColor = "#16302B"
+borderColor = "#D5E0DB"
+linkColor = "#0E6B5C"
+baseRadius = "0.75rem"
+font = "'Figtree':https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "'Figtree':https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap, sans-serif"
+headingFontSizes = ["2.1rem", "1.45rem", "1.2rem", "1.05rem", "1rem", "1rem"]
+
+[theme.sidebar]
+backgroundColor = "#0F3B34"
+secondaryBackgroundColor = "#1B4F46"
+textColor = "#EAF3EF"
+borderColor = "#2B6156"
+primaryColor = "#F2B53C"
+linkColor = "#F2B53C"
