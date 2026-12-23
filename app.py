@@ -19,6 +19,13 @@ VEREDICTOS = {
     "SIN VEREDICTO": ("gray", ":material/help:", "Sin veredicto claro"),
 }
 
+INTI = "inti"
+ACUERDOS = {
+    "ALTO": ("green", ":material/verified:", "Las IA coinciden"),
+    "MEDIO": ("orange", ":material/rule:", "Las IA coinciden en parte"),
+    "BAJO": ("red", ":material/report:", "Las IA no están de acuerdo"),
+}
+
 st.html("""<style>
   [data-testid="stMainBlockContainer"] { max-width: 54rem; padding-top: 3.5rem; }
   h1 { letter-spacing: -0.02em; text-wrap: balance; }
@@ -64,7 +71,14 @@ estado.setdefault("temporal", {s: [] for s in SECCIONES})
 
 
 def nombre_ia(i):
-    return ia.IAS[i]["nombre"]
+    return "INTI (todas las IA)" if i == INTI else ia.IAS[i]["nombre"]
+
+
+def ias_que_exponen():
+    """IA conectadas que, en su plan gratuito, podrían usar lo que se les envía."""
+    pagadas = {"gemini"} if secreto("GEMINI_PLAN").lower() == "pago" else set()
+    pagadas |= {i.strip().lower() for i in secreto("IA_CON_PLAN_PAGO").split(",")}
+    return [i for i in DISPONIBLES if ia.IAS[i].get("expone_datos") and i not in pagadas]
 
 
 def mostrar(texto):
@@ -196,12 +210,31 @@ def pintar_revision(r):
             st.caption("Esta IA revisó con fragmentos de los documentos, no con el texto completo.")
 
 
+def pintar_proceso(m):
+    """Muestra cuánto coincidieron las IA y qué propuso cada una."""
+    if m.get("acuerdo") in ACUERDOS:
+        color, icono, titulo = ACUERDOS[m["acuerdo"]]
+        if m["diferencias"]:
+            with st.expander(f":{color}[{icono} {titulo}]", expanded=m["acuerdo"] == "BAJO"):
+                st.markdown(mostrar(m["diferencias"]))
+        else:
+            st.markdown(f":{color}[{icono} {titulo}]")
+    if m.get("propuestas"):
+        with st.expander(f":material/hub: Qué propuso cada IA ({len(m['propuestas'])})"):
+            for pestana, (i, texto) in zip(st.tabs([nombre_ia(i) for i in m["propuestas"]]),
+                                           m["propuestas"].items()):
+                pestana.markdown(mostrar(texto))
+    if m.get("nota"):
+        st.caption(m["nota"])
+
+
 def pintar_mensaje(perfil, m, n, ultimo):
     es_ia = m["rol"] == "assistant"
     with st.chat_message(m["rol"], avatar=PERFILES[perfil]["icono"] if es_ia else ":material/person:"):
         st.markdown(mostrar(m["texto"]))
         if not es_ia:
             return
+        pintar_proceso(m)
         for r in m.get("revisiones", []):
             pintar_revision(r)
         if m.get("internas") or m.get("web"):
@@ -236,22 +269,29 @@ def pintar_mensaje(perfil, m, n, ultimo):
                 }
                 st.rerun()
             if m.get("ia"):
-                st.caption(f"Respondió {nombre_ia(m['ia'])}")
+                quien = f"INTI con {len(m['propuestas'])} IA" if m["ia"] == INTI else nombre_ia(m["ia"])
+                st.caption(f"Respondió {quien}")
 
 
 def opciones_chat(perfil):
-    """Opciones en la barra lateral. Devuelve (ia que responde, revisoras, buscar en internet)."""
+    """Opciones en la barra lateral. Devuelve (quién responde, acompañantes, buscar en internet).
+
+    Con INTI, las acompañantes son las IA que la integran; con una sola IA, las que verifican.
+    """
     with st.sidebar:
-        principal, revisoras, buscar = None, [], False
+        principal, companeras, buscar = None, [], False
         if DISPONIBLES:
-            principal = st.selectbox("Responde", DISPONIBLES, format_func=nombre_ia, key="principal")
-            otras = [i for i in DISPONIBLES if i != principal]
-            if otras:
-                revisoras = st.pills("Verifican la respuesta", otras, selection_mode="multi",
-                                     format_func=nombre_ia, default=otras[:1], key=f"revisoras_{principal}")
-            else:
-                st.caption("Conecta otra IA para verificar las respuestas.")
-            if principal == "gemini":
+            principal = st.selectbox("Responde", [INTI, *DISPONIBLES], format_func=nombre_ia, key="principal")
+            if principal == INTI:
+                companeras = st.pills("IA que integran INTI", DISPONIBLES, selection_mode="multi",
+                                      format_func=nombre_ia, default=DISPONIBLES, key="integrantes") or DISPONIBLES
+                if len(DISPONIBLES) == 1:
+                    st.caption("INTI necesita al menos dos IA para comparar. Agrégalas en Conexiones.")
+            elif len(DISPONIBLES) > 1:
+                otras = [i for i in DISPONIBLES if i != principal]
+                companeras = st.pills("Verifican la respuesta", otras, selection_mode="multi",
+                                      format_func=nombre_ia, default=otras[:1], key=f"revisoras_{principal}")
+            if "gemini" in (principal, *(companeras if principal == INTI else [])):
                 buscar = st.toggle("Buscar en internet", key="buscar")
         if estado.adjuntos[perfil]:
             st.caption("Adjuntos de esta conversación")
@@ -263,11 +303,11 @@ def opciones_chat(perfil):
         if estado.chats[perfil] and st.button("Nueva conversación", icon=":material/edit_square:", width="stretch"):
             estado.chats[perfil], estado.adjuntos[perfil] = [], {}
             st.rerun()
-    return principal, revisoras, buscar
+    return principal, companeras, buscar
 
 
-def responder(perfil, entrada, principal, revisoras, buscar):
-    """Genera la respuesta, la muestra mientras se escribe y la manda a revisar."""
+def responder(perfil, entrada, principal, companeras, buscar):
+    """Genera la respuesta, la muestra mientras se escribe y la guarda en la conversación."""
     p, chat = PERFILES[perfil], estado.chats[perfil]
     try:
         documentos, lecciones = conocimiento_de(perfil)
@@ -279,66 +319,143 @@ def responder(perfil, entrada, principal, revisoras, buscar):
     chat.append({"rol": "user", **entrada})
     pintar_mensaje(perfil, chat[-1], len(chat) - 1, False)
 
+    instrucciones = REGLAS_COMUNES + p["instrucciones"]
+    if lecciones:
+        instrucciones += "\nLecciones de Intiled:\n" + "\n".join(f"- {x}" for x in lecciones)[:12_000]
+    # Las preguntas anteriores ayudan a buscar cuando la nueva es corta ("¿y el plazo?").
+    consulta = " ".join(m["texto"] for m in chat if m["rol"] == "user" and "detalle" not in m)[-1500:]
+
+    def preparar(i, parte=1.0):
+        """Mensajes para una IA, con los documentos que le caben. Devuelve (mensajes, fuentes)."""
+        contexto, fuentes, _ = base.armar_contexto(
+            consulta, adjuntos, documentos, int(ia.IAS[i]["contexto"] * parte))
+        mensajes = ia.recortar_historial(
+            [{"rol": m["rol"], "texto": m["texto"] + ("\n\n" + m["detalle"] if "detalle" in m else "")}
+             for m in chat], ia.IAS[i]["historial"])
+        if contexto:
+            mensajes = [{"rol": "user", "texto": "Documentos de consulta:\n\n" + contexto},
+                        {"rol": "assistant", "texto": "Recibidos."}, *mensajes]
+        return mensajes, fuentes
+
     with st.chat_message("assistant", avatar=p["icono"]):
-        espacio = st.empty()
         if not principal:
             chat.append({"rol": "assistant", "internas": [n for n, _ in adjuntos + documentos], "texto": (
                 f"**Modo demostración.** Aquí respondería el especialista {p['nombre']}. "
                 "Conecta al menos una IA en la página Conexiones para recibir respuestas reales.")})
             return True
-
-        instrucciones = REGLAS_COMUNES + p["instrucciones"]
-        if lecciones:
-            instrucciones += "\nLecciones de Intiled:\n" + "\n".join(f"- {x}" for x in lecciones)[:12_000]
-        # La pregunta anterior ayuda a buscar cuando la nueva es corta ("¿y el plazo?").
-        consulta = " ".join(m["texto"] for m in chat if m["rol"] == "user" and "detalle" not in m)
-        consulta = consulta[-1500:]
-        datos = ia.IAS[principal]
-        contexto, internas, completo = base.armar_contexto(consulta, adjuntos, documentos, datos["contexto"])
-        historial = ia.recortar_historial(
-            [{"rol": m["rol"], "texto": m["texto"] + ("\n\n" + m["detalle"] if "detalle" in m else "")}
-             for m in chat], datos["historial"])
-        if contexto:
-            historial = [{"rol": "user", "texto": "Documentos de consulta:\n\n" + contexto},
-                         {"rol": "assistant", "texto": "Recibidos."}, *historial]
-        modelo = secreto("MODELO_BUSQUEDA", ia.MODELO_BUSQUEDA) if buscar else MODELOS[principal]
-        texto, web = "", {}
-        espacio.caption(f"{nombre_ia(principal)} está preparando la respuesta…")
-        try:
-            for parte in ia.generar(principal, CLAVES[principal], modelo, instrucciones, historial, buscar, web):
-                texto += parte
-                espacio.markdown(mostrar(texto))
-            if not texto.strip():
-                raise ValueError("respuesta vacía")
-        except Exception as error:
+        if principal == INTI:
+            mensaje = responder_inti(companeras, instrucciones, preparar, buscar)
+        else:
+            mensaje = responder_una(principal, instrucciones, preparar, buscar)
+        if not mensaje:
             chat.pop()  # la pregunta sin respuesta no se guarda en el historial
-            espacio.empty()
-            st.error(ia.explicar_error(error, nombre_ia(principal)))
             return False
-        mensaje = {"rol": "assistant", "texto": texto, "ia": principal, "internas": internas,
-                   "web": web, "revisiones": []}
         chat.append(mensaje)
-
-        fallas = []
-        for revisora in revisoras:
-            with st.spinner(f"{nombre_ia(revisora)} está verificando la respuesta…"):
-                contexto_r, _, completo_r = base.armar_contexto(
-                    consulta + " " + texto[:1500], adjuntos, documentos, ia.IAS[revisora]["contexto"])
-                try:
-                    veredicto, observaciones = ia.revisar(
-                        revisora, CLAVES[revisora], MODELOS[revisora], entrada["texto"], texto, contexto_r)
-                    mensaje["revisiones"].append({"ia": revisora, "veredicto": veredicto,
-                                                  "texto": observaciones, "parcial": not completo_r})
-                except Exception as error:
-                    fallas.append("Respuesta sin verificar. " + ia.explicar_error(error, nombre_ia(revisora)))
-        if fallas:
-            avisar(" ".join(fallas))
+        if principal != INTI:
+            verificar(mensaje, companeras, entrada["texto"], consulta, adjuntos, documentos)
     return True
+
+
+def modelo_de(i, buscar):
+    return secreto("MODELO_BUSQUEDA", ia.MODELO_BUSQUEDA) if buscar and i == "gemini" else MODELOS[i]
+
+
+def responder_una(i, instrucciones, preparar, buscar):
+    espacio = st.empty()
+    espacio.caption(f"{nombre_ia(i)} está preparando la respuesta…")
+    mensajes, internas = preparar(i)
+    texto, web = "", {}
+    try:
+        for parte in ia.generar(i, CLAVES[i], modelo_de(i, buscar), instrucciones, mensajes, buscar, web):
+            texto += parte
+            espacio.markdown(mostrar(texto))
+        if not texto.strip():
+            raise ValueError("respuesta vacía")
+    except Exception as error:
+        espacio.empty()
+        st.error(ia.explicar_error(error, nombre_ia(i)))
+        return None
+    return {"rol": "assistant", "texto": texto, "ia": i, "internas": internas, "web": web, "revisiones": []}
+
+
+def responder_inti(integrantes, instrucciones, preparar, buscar):
+    """Consulta a todas las IA a la vez y une sus propuestas en una sola respuesta."""
+    web, internas, trabajos, propuestas, fallas = {}, [], {}, {}, []
+    for i in integrantes:
+        mensajes, fuentes = preparar(i)
+        internas += fuentes
+        busca = buscar and i == "gemini"
+        # Los datos se fijan aquí porque cada consulta corre en un hilo aparte.
+        trabajos[i] = lambda i=i, m=mensajes, b=busca, modelo=modelo_de(i, buscar): "".join(
+            ia.generar(i, CLAVES[i], modelo, instrucciones, m, b, web))
+
+    with st.status(f"INTI está consultando {len(trabajos)} IA…") as avance:
+        for i, texto, error in ia.consultar_en_paralelo(trabajos):
+            if error:
+                fallas.append(ia.explicar_error(error, nombre_ia(i)))
+                st.write(f":material/close: {fallas[-1]}")
+            else:
+                propuestas[i] = texto
+                st.write(f":material/check: {nombre_ia(i)} respondió")
+        avance.update(label="INTI está uniendo las respuestas…" if len(propuestas) > 1 else "Consulta terminada")
+    if not propuestas:
+        st.error("Ninguna IA pudo responder. " + " ".join(fallas))
+        return None
+
+    mensaje = {"rol": "assistant", "ia": INTI, "propuestas": propuestas, "web": web, "acuerdo": "",
+               "diferencias": "", "internas": list(dict.fromkeys(internas))}
+    notas = ["No participaron todas. " + " ".join(fallas)] if fallas else []
+    orden = sorted(propuestas, key=ia.ORDEN_DIRECTORA.index)
+    if len(propuestas) == 1:
+        notas.append("Respondió una sola IA, así que no hubo comparación.")
+        return {**mensaje, "texto": propuestas[orden[0]], "nota": " ".join(notas)}
+
+    espacio = st.empty()
+    for directora in orden:
+        limite = ia.IAS[directora]["contexto"]
+        mensajes, _ = preparar(directora, 0.6)
+        ultimo = mensajes[-1]
+        mensajes = mensajes[:-1] + [{**ultimo, "texto": (
+            f"{ultimo['texto']}\n\nPROPUESTAS PARA UNIR:\n"
+            + ia.unir_propuestas(list(propuestas.values()), int(limite * 0.4)))}]
+        texto = ""
+        try:
+            for parte in ia.generar(directora, CLAVES[directora], MODELOS[directora],
+                                    instrucciones + ia.DIRECTORA, mensajes):
+                texto += parte
+                espacio.markdown(mostrar(ia.separar_acuerdo(texto)[0]))
+            respuesta, acuerdo, diferencias = ia.separar_acuerdo(texto)
+            if not respuesta:
+                raise ValueError("respuesta vacía")
+            return {**mensaje, "texto": respuesta, "acuerdo": acuerdo, "diferencias": diferencias,
+                    "nota": " ".join(notas)}
+        except Exception:
+            espacio.empty()  # prueba con la siguiente directora
+    notas.append("INTI no pudo unir las respuestas: esta es la de una sola IA. Compárala con las demás.")
+    return {**mensaje, "texto": propuestas[orden[0]], "nota": " ".join(notas)}
+
+
+def verificar(mensaje, revisoras, pregunta, consulta, adjuntos, documentos):
+    """Manda la respuesta de una IA a que otras la revisen."""
+    fallas = []
+    for revisora in revisoras:
+        with st.spinner(f"{nombre_ia(revisora)} está verificando la respuesta…"):
+            contexto, _, completo = base.armar_contexto(
+                consulta + " " + mensaje["texto"][:1500], adjuntos, documentos, ia.IAS[revisora]["contexto"])
+            try:
+                veredicto, observaciones = ia.revisar(
+                    revisora, CLAVES[revisora], MODELOS[revisora], pregunta, mensaje["texto"], contexto)
+                mensaje["revisiones"].append({"ia": revisora, "veredicto": veredicto,
+                                              "texto": observaciones, "parcial": not completo})
+            except Exception as error:
+                fallas.append("Respuesta sin verificar. " + ia.explicar_error(error, nombre_ia(revisora)))
+    if fallas:
+        avisar(" ".join(fallas))
 
 
 def pagina_chat(perfil):
     p, chat = PERFILES[perfil], estado.chats[perfil]
-    principal, revisoras, buscar = opciones_chat(perfil)
+    principal, companeras, buscar = opciones_chat(perfil)
 
     st.title(f":primary[{p['icono']}] {p['nombre']}", anchor=False)
     escrito = st.chat_input(f"Escribe tu consulta o adjunta documentos para {p['nombre']}",
@@ -353,17 +470,20 @@ def pagina_chat(perfil):
         elif estado.adjuntos[perfil]:
             entrada = {"texto": "Revisa lo que adjunté: resume lo esencial y señala lo que requiere atención."}
 
+    # Espacio fijo, para que los ejemplos desaparezcan al preguntar.
+    bienvenida = st.empty()
     if not chat and not entrada:
-        st.write(p["descripcion"])
-        st.caption("Las respuestas son borradores. Revísalas antes de firmarlas, enviarlas o comprometer dinero.")
-        st.write("")
-        for i, ejemplo in enumerate(p["ejemplos"]):
-            if st.button(ejemplo, key=f"ejemplo_{perfil}_{i}", icon=":material/arrow_forward:", width="stretch"):
-                estado.pendiente[perfil] = {"texto": ejemplo}
-                st.rerun()
+        with bienvenida.container():
+            st.write(p["descripcion"])
+            st.caption("Las respuestas son borradores. Revísalas antes de firmarlas, enviarlas o comprometer dinero.")
+            st.write("")
+            for i, ejemplo in enumerate(p["ejemplos"]):
+                if st.button(ejemplo, key=f"ejemplo_{perfil}_{i}", icon=":material/arrow_forward:", width="stretch"):
+                    estado.pendiente[perfil] = {"texto": ejemplo}
+                    st.rerun()
     for n, m in enumerate(chat):
         pintar_mensaje(perfil, m, n, n == len(chat) - 1 and not entrada)
-    if entrada and responder(perfil, entrada, principal, revisoras, buscar):
+    if entrada and responder(perfil, entrada, principal, companeras, buscar):
         st.rerun()
 
 
@@ -375,9 +495,10 @@ def pagina_conocimiento():
     if not PERMANENTE:
         st.info("Lo que cargues ahora se borra al recargar la página. En Conexiones se activa el guardado permanente.",
                 icon=":material/info:")
-    if CLAVES["gemini"] and secreto("GEMINI_PLAN").lower() != "pago":
-        st.warning("Con el plan gratuito de Gemini, Google puede usar lo que envías para mejorar sus productos. "
-                   "No cargues contratos, datos personales ni información confidencial.", icon=":material/lock_open:")
+    if expuestas := ias_que_exponen():
+        st.warning(f"En sus planes gratuitos, {', '.join(map(nombre_ia, expuestas))} podría usar lo que envías para "
+                   "mejorar sus productos. No cargues contratos, datos personales ni información confidencial.",
+                   icon=":material/lock_open:")
 
     seccion = st.segmented_control("¿Quién lo usará?", list(SECCIONES), format_func=SECCIONES.get,
                                    default=base.GENERAL, required=True, key="seccion")
@@ -461,7 +582,8 @@ def lista_elementos(seccion, elementos, vacio):
 
 def pagina_conexiones():
     st.title("Conexiones", anchor=False)
-    st.write("Una IA responde y otra verifica. Con dos conectadas ya funciona.")
+    st.write("INTI consulta a la vez todas las IA que conectes aquí y une sus respuestas en una sola. "
+             "Necesita al menos dos.")
     for i, d in ia.IAS.items():
         with st.container(border=True, horizontal=True, vertical_alignment="center"):
             situacion = ":green[Conectada]" if CLAVES[i] else ":gray[Sin conectar]"
@@ -495,6 +617,7 @@ def pagina_conexiones():
     st.write("En Streamlit, abre **Manage app > ⋮ > Settings > Secrets**. Agrega solo las que uses y nunca las subas a GitHub.")
     st.code('CLAVE_ACCESO = "una-clave-para-tu-equipo"\n'
             'GEMINI_API_KEY = "..."\nGROQ_API_KEY = "..."\n'
+            'MISTRAL_API_KEY = "..."\nOPENROUTER_API_KEY = "..."\n'
             'OPENAI_API_KEY = "..."\nANTHROPIC_API_KEY = "..."\n'
             'GITHUB_TOKEN = "..."\nREPO_CONOCIMIENTO = "tu-usuario/inti-conocimiento"', language="toml")
 
