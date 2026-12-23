@@ -1,16 +1,11 @@
-"""Conexión con Gemini, lectura de documentos y creación de archivos Word."""
+"""Lectura de documentos y creación de archivos Word."""
 
 import io
 import re
 
 from docx import Document
-from google import genai
-from google.genai import errors, types
 from openpyxl import load_workbook
 from pypdf import PdfReader
-
-MAX_CARACTERES = 200_000  # límite total de texto de documentos por consulta
-
 
 # ---------- Lectura de documentos ----------
 
@@ -45,63 +40,6 @@ def leer_documento(nombre, datos):
         return datos.decode("utf-8-sig")
     except UnicodeDecodeError:
         return datos.decode("latin-1")
-
-
-def unir_documentos(documentos):
-    """Une los textos. Devuelve (texto, True si hubo que recortar)."""
-    texto = "\n\n".join(
-        f"=== DOCUMENTO: {nombre} ===\n{contenido}" for nombre, contenido in documentos.items()
-    )
-    return texto[:MAX_CARACTERES], len(texto) > MAX_CARACTERES
-
-
-# ---------- Gemini ----------
-
-def responder(clave, modelo, instrucciones, mensajes, documentos="", buscar=False, fuentes=None):
-    """Entrega la respuesta por partes. Las páginas consultadas quedan en `fuentes`."""
-    contenidos = []
-    if documentos:
-        contenidos += [
-            types.Content(role="user", parts=[types.Part(
-                text="Documentos de consulta para esta conversación:\n\n" + documentos)]),
-            types.Content(role="model", parts=[types.Part(text="Recibidos.")]),
-        ]
-    contenidos += [
-        types.Content(
-            role="user" if m["rol"] == "user" else "model",
-            parts=[types.Part(text=m["texto"])],
-        )
-        for m in mensajes
-    ]
-    config = types.GenerateContentConfig(
-        system_instruction=instrucciones,
-        tools=[types.Tool(google_search=types.GoogleSearch())] if buscar else None,
-    )
-    cliente = genai.Client(api_key=clave)
-    for parte in cliente.models.generate_content_stream(
-        model=modelo, contents=contenidos, config=config
-    ):
-        if parte.text:
-            yield parte.text
-        for candidato in parte.candidates or []:
-            meta = candidato.grounding_metadata
-            for g in (meta.grounding_chunks or []) if meta else []:
-                if fuentes is not None and g.web and g.web.uri:
-                    fuentes[g.web.uri] = g.web.title or g.web.uri
-
-
-def explicar_error(error):
-    """Convierte un error técnico en una indicación comprensible."""
-    codigo = getattr(error, "code", None) if isinstance(error, errors.APIError) else None
-    if codigo == 429:
-        return "Se alcanzó el límite de uso de Gemini. Espera un minuto; si sigue, se agotó el cupo del día."
-    if codigo in (401, 403) or "api key" in str(error).lower():
-        return "Gemini rechazó la clave. Revisa GEMINI_API_KEY en los Secrets de Streamlit."
-    if codigo == 404:
-        return "Ese modelo de Gemini no existe o ya no está disponible. Cambia MODELO en los Secrets."
-    if codigo and codigo >= 500:
-        return "Gemini está saturado en este momento. Intenta de nuevo en unos segundos."
-    return f"No se pudo obtener la respuesta ({type(error).__name__}). Intenta de nuevo."
 
 
 # ---------- Word ----------
