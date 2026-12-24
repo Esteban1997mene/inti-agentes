@@ -5,6 +5,7 @@ app.py entrega en `ctx` las funciones y datos compartidos (IA, conocimiento y av
 
 import io
 import re
+import uuid
 import zipfile
 from datetime import date
 
@@ -71,22 +72,27 @@ def pagina_documentos(ctx):
                              help="Mientras más datos reales des, menos quedará por confirmar.")
         archivos = st.file_uploader("Documentos de soporte", type=ctx.formatos, accept_multiple_files=True)
         usar_solar = "solar" in estado and st.checkbox("Usar el último diseño solar que calculé", value=area != "juridico")
+        participan = st.multiselect("IA que participan", ctx.disponibles, default=ctx.disponibles, format_func=ctx.nombre_ia,
+                                    help="Para un documento confidencial, deja solo las que tengan un plan que no use tus datos.")
         investigar = "gemini" in ctx.disponibles and st.checkbox(
             "Investigar en internet", value=tipo in ("mercado", "propuesta", "formulacion", "memoria"))
         enviar = st.form_submit_button("Crear documento", type="primary")
     if enviar:
         if len(datos.strip()) < 40 and not archivos:
             st.error("Cuéntame un poco más del caso o adjunta un documento. Sin datos, el resultado sería genérico.")
+        elif not participan:
+            st.error("Elige al menos una IA.")
         else:
             adjuntos = [(a.name, t) for a in archivos if (t := ctx.leer_archivo(a)) is not None]
             if usar_solar:
                 adjuntos.append(("Memoria del diseño solar", estado.solar["memoria"]))
-            _crear(ctx, tipo, titulo.strip() or plan["nombre"], cliente.strip() or "[POR CONFIRMAR]", datos, adjuntos, investigar)
+            _crear(ctx, tipo, titulo.strip() or plan["nombre"], cliente.strip() or "[POR CONFIRMAR]", datos, adjuntos,
+                   investigar and "gemini" in participan, participan)
     if doc := estado.get("documento"):
         _mostrar_documento(ctx, doc)
 
 
-def _crear(ctx, tipo, titulo, cliente, datos, adjuntos, investigar):
+def _crear(ctx, tipo, titulo, cliente, datos, adjuntos, investigar, participan):
     plan = entregables.DOCUMENTOS[tipo]
     perfil = plan["perfil"]
     try:
@@ -115,7 +121,8 @@ def _crear(ctx, tipo, titulo, cliente, datos, adjuntos, investigar):
         contexto, _, _ = base.armar_contexto(caso[-1500:], adjuntos, documentos, 40_000)
         try:
             ficha, _ = _con_respaldo(ctx, reglas + "\n" + entregables.FICHA,
-                                     f"{caso}\n\nNOTAS DE INVESTIGACIÓN:\n{notas or '(ninguna)'}\n\nDOCUMENTOS:\n{contexto}")
+                                     f"{caso}\n\nNOTAS DE INVESTIGACIÓN:\n{notas or '(ninguna)'}\n\nDOCUMENTOS:\n{contexto}",
+                                     [i for i in ia.ORDEN_DIRECTORA if i in participan])
         except RuntimeError as error:
             avance.update(label="No se pudo crear el documento", state="error")
             st.error(str(error))
@@ -138,7 +145,7 @@ def _crear(ctx, tipo, titulo, cliente, datos, adjuntos, investigar):
             avance.write(f":material/check: {plan['secciones'][n][0]}")
             avance.update(label=f"Redactando: {hechas} de {total} secciones listas…")
 
-        hechas, errores = entregables.repartir(list(range(total)), ctx.disponibles, redactar, avisar)
+        hechas, errores = entregables.repartir(list(range(total)), participan, redactar, avisar)
         if not hechas:
             avance.update(label="No se pudo crear el documento", state="error")
             st.error("Ninguna IA pudo redactar. " + " ".join(ia.explicar_error(e, ctx.nombre_ia(i)) for i, e in errores.items()))
@@ -156,7 +163,8 @@ def _crear(ctx, tipo, titulo, cliente, datos, adjuntos, investigar):
         if total > 1:
             avance.update(label="Revisando la coherencia…")
             try:
-                control, _ = _con_respaldo(ctx, entregables.CONTROL, f"FICHA:\n{ficha}\n\nDOCUMENTO:\n{cuerpo}")
+                control, _ = _con_respaldo(ctx, entregables.CONTROL, f"FICHA:\n{ficha}\n\nDOCUMENTO:\n{cuerpo}",
+                                           [i for i in ia.ORDEN_DIRECTORA if i in participan])
             except RuntimeError:
                 control = "- No se pudo hacer la revisión automática. Léelo completo antes de usarlo."
         avance.update(label="Documento listo", state="complete", expanded=False)
@@ -224,45 +232,69 @@ CAMPOS = [
 ]
 
 
+def disenar_solar(d):
+    """Calcula, dibuja y deja listo el diseño para el chat Técnico y para esta página."""
+    r = solar.dimensionar(d)
+    x = retie.ampliar(d, r)
+    memoria = solar.memoria(d, r) + retie.memoria(d, r, x)
+    planos = {c: (t, solar.exportar(dibujar(d, r, x))) for c, t, dibujar in retie.PLANOS}
+    word = crear_word(memoria)
+    juego, pdf, paquete = PdfWriter(), io.BytesIO(), io.BytesIO()
+    for _, plano in planos.values():
+        juego.append(io.BytesIO(plano["pdf"]))
+    juego.write(pdf)
+    with zipfile.ZipFile(paquete, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Memoria de calculo.docx", word)
+        z.writestr("Planos E-01 a E-06.pdf", pdf.getvalue())
+        for codigo, (titulo, plano) in planos.items():
+            z.writestr(f"DXF/{codigo} {titulo}.dxf", plano["dxf"])
+    estado.solar = {"id": uuid.uuid4().hex[:8], "d": d, "r": r, "x": x, "memoria": memoria, "planos": planos,
+                    "word": word, "pdf": pdf.getvalue(), "zip": paquete.getvalue()}
+
+
 def pagina_solar(ctx):
     st.title("Diseño solar", anchor=False)
     st.write("Dimensiona un sistema conectado a la red y entrega la memoria y seis planos para AutoCAD, organizados según el diseño detallado del RETIE.")
-    st.caption("Los valores que aparecen son de referencia. Reemplázalos por los de las fichas técnicas, tu tablero y las mediciones del sitio.")
-    d = dict(solar.DATOS_EJEMPLO)
-    with st.form("diseno_solar", border=False):
+    if "solar" in estado:
+        st.caption("Estos son los datos del último diseño, también si lo pediste en el chat Técnico. Cambia lo que necesites y vuelve a calcular.")
+    else:
+        st.caption("Los valores que aparecen son de referencia. Reemplázalos por los de las fichas técnicas, tu tablero y las mediciones del sitio.")
+    # La versión cambia con cada diseño, para que los campos muestren los datos nuevos.
+    d = dict(estado.solar["d"]) if "solar" in estado else dict(solar.DATOS_EJEMPLO)
+    v = estado.solar["id"] if "solar" in estado else "inicial"
+    with st.form(f"diseno_{v}", border=False):
         a, b = st.columns(2)
-        d["proyecto"] = a.text_input("Proyecto", d["proyecto"])
-        d["cliente"] = b.text_input("Cliente") or d["cliente"]
-        d["ubicacion"] = a.text_input("Ubicación", d["ubicacion"])
-        d["red"] = b.selectbox("Red eléctrica", list(solar.REDES), index=list(solar.REDES).index(d["red"]))
+        d["proyecto"] = a.text_input("Proyecto", d["proyecto"], key=f"proyecto_{v}")
+        d["cliente"] = b.text_input("Cliente", d["cliente"], key=f"cliente_{v}") or "[POR CONFIRMAR]"
+        d["ubicacion"] = a.text_input("Ubicación", d["ubicacion"], key=f"ubicacion_{v}")
+        d["red"] = b.selectbox("Red eléctrica", list(solar.REDES), index=list(solar.REDES).index(d["red"]), key=f"red_{v}")
         for titulo, abierto, campos in CAMPOS:
             with st.expander(titulo, expanded=abierto):
                 columnas = st.columns(3)
                 for n, (clave, etiqueta, paso) in enumerate(campos):
-                    libre = clave in ("t_min",)
+                    entero = isinstance(paso, int)
+                    minimo = None if clave == "t_min" else 1 if entero else 0.0 if clave in ("carga_critica", "borde", "pasillo", "mod_peso") else 0.01
                     d[clave] = columnas[n % 3].number_input(
-                        etiqueta, value=d[clave], step=paso, key=f"solar_{clave}",
-                        min_value=None if libre else (1 if isinstance(paso, int) else 0.0 if clave in ("carga_critica", "borde", "pasillo", "mod_peso") else 0.01))
+                        etiqueta, value=int(d[clave]) if entero else float(d[clave]), step=paso, key=f"{clave}_{v}", min_value=minimo)
         d["cal_acometida"] = st.selectbox("Calibre de la acometida existente (cobre, por fase)", solar.CALIBRES,
-                                          index=solar.CALIBRES.index(d["cal_acometida"]))
+                                          index=solar.CALIBRES.index(d["cal_acometida"]), key=f"cal_{v}")
         calcular = st.form_submit_button("Calcular y dibujar", type="primary")
     if calcular:
         try:
             with st.spinner("Calculando y dibujando seis planos. Tarda menos de un minuto…"):
-                r = solar.dimensionar(d)
-                x = retie.ampliar(d, r)
-                estado.solar = {"d": d, "r": r, "x": x, "memoria": solar.memoria(d, r) + retie.memoria(d, r, x),
-                                "planos": {c: (t, solar.exportar(dibujar(d, r, x))) for c, t, dibujar in retie.PLANOS}}
+                disenar_solar(d)
+            # Si luego se pide un cambio en el chat, parte de estos mismos datos.
+            estado.pedido = {**{k: val for k, val in d.items() if k != "carga_critica" or val > 0}, "baterias": d["carga_critica"] > 0}
+            st.rerun()
         except solar.ErrorDiseno as error:
-            estado.pop("solar", None)
             st.error(str(error))
-    if "planos" in estado.get("solar", {}):
-        _mostrar_solar(ctx, estado.solar)
+            return
+    if "solar" in estado:
+        mostrar_solar(ctx, estado.solar)
 
 
-def _mostrar_solar(ctx, s):
+def mostrar_solar(ctx, s):
     d, r, x = s["d"], s["r"], s["x"]
-    st.divider()
     for columna, (etiqueta, valor) in zip(st.columns(4), (
             ("Potencia", f"{r['kwp']:.1f} kWp".replace(".", ",")), ("Módulos", r["modulos"]),
             ("Inversores", f"{r['inversores']} × {d['inv_kw']:g} kW".replace(".", ",")),
@@ -271,22 +303,10 @@ def _mostrar_solar(ctx, s):
     for aviso in r["avisos"] + x["avisos"]:
         st.warning(aviso)
     nombre = _nombre(d["proyecto"])
-    word = crear_word(s["memoria"])
-    juego = PdfWriter()
-    for _, plano in s["planos"].values():
-        juego.append(io.BytesIO(plano["pdf"]))
-    pdf = io.BytesIO()
-    juego.write(pdf)
-    paquete = io.BytesIO()
-    with zipfile.ZipFile(paquete, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("Memoria de calculo.docx", word)
-        z.writestr("Planos E-01 a E-06.pdf", pdf.getvalue())
-        for codigo, (titulo, plano) in s["planos"].items():
-            z.writestr(f"DXF/{codigo} {titulo}.dxf", plano["dxf"])
     with st.container(horizontal=True):
-        st.download_button("Descargar todo", paquete.getvalue(), f"{nombre}.zip", "application/zip", type="primary", icon=":material/folder_zip:")
-        st.download_button("Memoria en Word", word, f"Memoria - {nombre}.docx", DOCX, icon=":material/download:")
-        st.download_button("Planos en PDF", pdf.getvalue(), f"Planos - {nombre}.pdf", "application/pdf", icon=":material/download:")
+        st.download_button("Descargar todo", s["zip"], f"{nombre}.zip", "application/zip", type="primary", icon=":material/folder_zip:")
+        st.download_button("Memoria en Word", s["word"], f"Memoria - {nombre}.docx", DOCX, icon=":material/download:")
+        st.download_button("Planos en PDF", s["pdf"], f"Planos - {nombre}.pdf", "application/pdf", icon=":material/download:")
     st.caption("El archivo completo trae los seis planos en DXF, que AutoCAD abre directamente. Para obtener DWG, usa Guardar como en AutoCAD.")
     pestanas = st.tabs([f"{c} {t}" for c, (t, _) in s["planos"].items()] + ["Memoria"])
     for pestana, (codigo, (titulo, plano)) in zip(pestanas, s["planos"].items()):
