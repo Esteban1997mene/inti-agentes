@@ -10,11 +10,13 @@ from datetime import date
 
 import pandas as pd
 import streamlit as st
+from pypdf import PdfWriter
 
 import conocimiento as base
 import entregables
 import ia
 import libros
+import retie
 import solar
 from motor import crear_word
 from perfiles import PERFILES, REGLAS_COMUNES
@@ -209,6 +211,11 @@ CAMPOS = [
     ("Recorridos y caída de tensión", False, [
         ("long_dc", "Módulos a inversor (m)", 1.0), ("long_ac_inv", "Inversor a tablero FV (m)", 1.0), ("long_ac", "Tablero FV a tablero general (m)", 1.0),
         ("caida_dc", "Caída máxima DC (%)", 0.5), ("caida_ac", "Caída máxima AC por tramo (%)", 0.5)]),
+    ("Red eléctrica existente", False, [
+        ("trafo_kva", "Transformador (kVA)", 5.0), ("trafo_z", "Impedancia del transformador (%)", 0.1), ("long_acometida", "Acometida existente (m)", 1.0),
+        ("barraje", "Barraje del tablero general (A)", 25.0), ("principal", "Totalizador del tablero general (A)", 5.0)]),
+    ("Puesta a tierra y rayos", False, [
+        ("resistividad", "Resistividad del suelo (ohm·m)", 10.0), ("ng", "Descargas a tierra por km² al año", 0.1), ("altura", "Altura del edificio (m)", 0.5)]),
     ("Cubierta", True, [
         ("techo_largo", "Largo (m)", 0.5), ("techo_ancho", "Ancho (m)", 0.5), ("borde", "Retiro del borde (m)", 0.1), ("pasillo", "Pasillo de mantenimiento (m)", 0.1)]),
     ("Baterías (opcional)", False, [
@@ -219,8 +226,8 @@ CAMPOS = [
 
 def pagina_solar(ctx):
     st.title("Diseño solar", anchor=False)
-    st.write("Dimensiona un sistema conectado a la red y entrega la memoria, el unifilar y la planta para AutoCAD.")
-    st.caption("Los valores de módulo e inversor son de referencia. Reemplázalos por los de la ficha técnica del equipo que vas a comprar.")
+    st.write("Dimensiona un sistema conectado a la red y entrega la memoria y seis planos para AutoCAD, organizados según el diseño detallado del RETIE.")
+    st.caption("Los valores que aparecen son de referencia. Reemplázalos por los de las fichas técnicas, tu tablero y las mediciones del sitio.")
     d = dict(solar.DATOS_EJEMPLO)
     with st.form("diseno_solar", border=False):
         a, b = st.columns(2)
@@ -236,51 +243,61 @@ def pagina_solar(ctx):
                     d[clave] = columnas[n % 3].number_input(
                         etiqueta, value=d[clave], step=paso, key=f"solar_{clave}",
                         min_value=None if libre else (1 if isinstance(paso, int) else 0.0 if clave in ("carga_critica", "borde", "pasillo", "mod_peso") else 0.01))
+        d["cal_acometida"] = st.selectbox("Calibre de la acometida existente (cobre, por fase)", solar.CALIBRES,
+                                          index=solar.CALIBRES.index(d["cal_acometida"]))
         calcular = st.form_submit_button("Calcular y dibujar", type="primary")
     if calcular:
         try:
-            with st.spinner("Calculando y dibujando…"):
+            with st.spinner("Calculando y dibujando seis planos. Tarda menos de un minuto…"):
                 r = solar.dimensionar(d)
-                estado.solar = {"d": d, "r": r, "memoria": solar.memoria(d, r),
-                                "unifilar": solar.exportar(solar.plano_unifilar(d, r)),
-                                "planta": solar.exportar(solar.plano_planta(d, r))}
+                x = retie.ampliar(d, r)
+                estado.solar = {"d": d, "r": r, "x": x, "memoria": solar.memoria(d, r) + retie.memoria(d, r, x),
+                                "planos": {c: (t, solar.exportar(dibujar(d, r, x))) for c, t, dibujar in retie.PLANOS}}
         except solar.ErrorDiseno as error:
             estado.pop("solar", None)
             st.error(str(error))
-    if "solar" in estado:
+    if "planos" in estado.get("solar", {}):
         _mostrar_solar(ctx, estado.solar)
 
 
 def _mostrar_solar(ctx, s):
-    d, r = s["d"], s["r"]
+    d, r, x = s["d"], s["r"], s["x"]
     st.divider()
     for columna, (etiqueta, valor) in zip(st.columns(4), (
             ("Potencia", f"{r['kwp']:.1f} kWp".replace(".", ",")), ("Módulos", r["modulos"]),
             ("Inversores", f"{r['inversores']} × {d['inv_kw']:g} kW".replace(".", ",")),
             ("Producción (kWh/mes)", f"{r['kwh_mes']:,.0f}".replace(",", ".")))):
         columna.metric(etiqueta, valor)
-    for aviso in r["avisos"]:
+    for aviso in r["avisos"] + x["avisos"]:
         st.warning(aviso)
     nombre = _nombre(d["proyecto"])
     word = crear_word(s["memoria"])
+    juego = PdfWriter()
+    for _, plano in s["planos"].values():
+        juego.append(io.BytesIO(plano["pdf"]))
+    pdf = io.BytesIO()
+    juego.write(pdf)
     paquete = io.BytesIO()
     with zipfile.ZipFile(paquete, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("Memoria de calculo.docx", word)
-        for clave, titulo in (("unifilar", "E-01 Diagrama unifilar"), ("planta", "E-02 Planta de modulos")):
-            z.writestr(f"{titulo}.dxf", s[clave]["dxf"])
-            z.writestr(f"{titulo}.pdf", s[clave]["pdf"])
+        z.writestr("Planos E-01 a E-06.pdf", pdf.getvalue())
+        for codigo, (titulo, plano) in s["planos"].items():
+            z.writestr(f"DXF/{codigo} {titulo}.dxf", plano["dxf"])
     with st.container(horizontal=True):
         st.download_button("Descargar todo", paquete.getvalue(), f"{nombre}.zip", "application/zip", type="primary", icon=":material/folder_zip:")
         st.download_button("Memoria en Word", word, f"Memoria - {nombre}.docx", DOCX, icon=":material/download:")
-        st.download_button("Unifilar DXF", s["unifilar"]["dxf"], f"E-01 Unifilar - {nombre}.dxf", "application/dxf", icon=":material/download:")
-        st.download_button("Planta DXF", s["planta"]["dxf"], f"E-02 Planta - {nombre}.dxf", "application/dxf", icon=":material/download:")
-    st.caption("AutoCAD abre los DXF directamente. Si necesitas DWG, usa Guardar como dentro de AutoCAD.")
-    unifilar, planta, memoria = st.tabs(["Unifilar", "Planta", "Memoria de cálculo"])
-    unifilar.image(s["unifilar"]["png"], width="stretch")
-    planta.image(s["planta"]["png"], width="stretch")
-    memoria.markdown(ctx.mostrar(s["memoria"]))
-    st.info("Diseño preliminar. Falta verificar cortocircuito, estructura, sombras y disponibilidad de red. Lo firma un ingeniero "
-            "con matrícula profesional.", icon=":material/engineering:")
+        st.download_button("Planos en PDF", pdf.getvalue(), f"Planos - {nombre}.pdf", "application/pdf", icon=":material/download:")
+    st.caption("El archivo completo trae los seis planos en DXF, que AutoCAD abre directamente. Para obtener DWG, usa Guardar como en AutoCAD.")
+    pestanas = st.tabs([f"{c} {t}" for c, (t, _) in s["planos"].items()] + ["Memoria"])
+    for pestana, (codigo, (titulo, plano)) in zip(pestanas, s["planos"].items()):
+        pestana.image(plano["png"], width="stretch")
+        pestana.download_button(f"{codigo} en DXF", plano["dxf"], f"{codigo} {titulo} - {nombre}.dxf", "application/dxf",
+                                key=f"dxf_{codigo}", icon=":material/download:")
+    pestanas[-1].markdown(ctx.mostrar(s["memoria"]))
+    estados = [f[2] for f in retie.matriz(d, r, x)]
+    st.info(f"De los 24 puntos del diseño detallado: {estados.count('Incluido')} incluidos, {estados.count('Preliminar')} preliminares, "
+            f"{estados.count('Pendiente')} pendientes y {estados.count('No aplica')} no aplican. El plano E-06 dice qué falta en cada uno. "
+            "Un ingeniero con matrícula debe completarlo, revisarlo y firmarlo.", icon=":material/engineering:")
 
 
 # ---------- Excel ----------
