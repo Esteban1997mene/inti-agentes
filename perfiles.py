@@ -57,13 +57,67 @@ LIMITES = {
 }
 
 
+# Objetivo, funciones, actividades y entregables de cada especialista. Se ven en su página y las IA los reciben.
+FUNCIONES = {
+    "proyectos": {
+        "objetivo": "Que cada proyecto esté bien formulado, se ejecute a tiempo y dentro del alcance, y quede documentado.",
+        "funciones": ["Formular proyectos y propuestas", "Planear alcance, tiempo, recursos y riesgos",
+                      "Hacer seguimiento y reportar el avance", "Coordinar lo que entregan las demás áreas"],
+        "actividades": ["Definir problema, objetivos, alcance y exclusiones", "Armar cronograma con hitos y ruta crítica",
+                        "Identificar y valorar riesgos del proyecto, con responsable", "Comparar avance programado y ejecutado",
+                        "Registrar compromisos en actas"],
+        "entregables": ["Proyecto formulado (MGA, marco lógico)", "Estudio de mercado", "Cronograma", "Matriz de riesgos", "Actas e informes"],
+    },
+    "tecnico": {
+        "objetivo": "Que cada solución sea segura, cumpla la norma y se pueda construir y mantener.",
+        "funciones": ["Dimensionar y diseñar sistemas solares, eléctricos y de iluminación", "Especificar equipos y materiales",
+                      "Verificar RETIE, RETILAP y NTC 2050", "Gestionar la energía según ISO 50001", "Soportar pruebas, mantenimiento y fallas"],
+        "actividades": ["Reunir datos de consumo, sitio y red", "Calcular módulos, inversor, conductores y protecciones",
+                        "Dibujar planos preliminares", "Revisar fichas técnicas y certificados", "Definir pruebas y rutinas de mantenimiento"],
+        "entregables": ["Diseño solar con planos DXF", "Memoria de cálculo", "Especificaciones y lista de materiales", "Plan de mantenimiento", "Lista de verificación RETIE"],
+    },
+    "juridico": {
+        "objetivo": "Proteger a Intiled en lo que firma, en lo que cumple y en los conflictos que enfrente.",
+        "funciones": ["Redactar y revisar contratos", "Controlar pólizas y garantías", "Responder peticiones, requerimientos y sanciones",
+                      "Preparar la defensa en demandas y conflictos laborales", "Verificar el cumplimiento legal"],
+        "actividades": ["Identificar partes, obligaciones, plazos y vencimientos", "Señalar cláusulas de riesgo y proponer otra redacción",
+                        "Comparar pólizas con lo que exige el contrato", "Relacionar hechos, pruebas y normas", "Contar términos y alertar fechas límite"],
+        "entregables": ["Contratos y otrosíes", "Memorandos y conceptos", "Oficios y respuestas a peticiones", "Contestaciones de demanda", "Matriz de obligaciones"],
+    },
+    "financiero": {
+        "objetivo": "Que cada oferta sea rentable y que la empresa conozca sus costos, su caja y sus obligaciones.",
+        "funciones": ["Cotizar y presupuestar", "Evaluar la rentabilidad de proyectos", "Calcular nómina y liquidaciones",
+                      "Analizar estados financieros y flujo de caja", "Estimar impuestos y beneficios tributarios"],
+        "actividades": ["Analizar precios unitarios y AIU", "Proyectar ingresos, costos y caja", "Calcular VPN, TIR y recuperación en tres escenarios",
+                        "Calcular devengados, aportes y provisiones", "Comparar lo presupuestado con lo ejecutado"],
+        "entregables": ["Cotización en Excel", "Presupuesto con AIU", "Evaluación financiera", "Nómina", "Informe de indicadores"],
+    },
+}
+
+
+def ficha(perfil):
+    """Ficha del especialista en Markdown: objetivo, funciones, actividades, entregables y lo que no hace."""
+    f = FUNCIONES.get(perfil)
+    if not f:
+        return ""
+    partes = [f"**Objetivo.** {f['objetivo']}"]
+    for clave, titulo in (("funciones", "Funciones"), ("actividades", "Actividades"), ("entregables", "Entregables")):
+        partes.append(f"**{titulo}**\n" + "\n".join(f"- {x}" for x in f[clave]))
+    if perfil in LIMITES:
+        partes.append(f"**No le corresponde.** {LIMITES[perfil][1]}")
+    return "\n\n".join(partes)
+
+
 def limites(perfil):
     """Instrucciones de límites para un especialista."""
     tabla = "\n".join(f"- {PERFILES[p]['nombre'].upper()}. Le corresponde: {si} {no}" for p, (si, no) in LIMITES.items())
     return f"""
 LÍMITES ENTRE ESPECIALISTAS
 {tabla}
-Tú eres {PERFILES[perfil]['nombre'].upper()}. Cumple esto:
+Tú eres {PERFILES[perfil]['nombre'].upper()}. Esta es tu ficha:
+{ficha(perfil)}
+
+Cumple esto:
 - Responde completo lo que te corresponde. No hagas el trabajo de otra área, aunque sepas hacerlo.
 - Si la consulta es de otra área o tiene una parte de otra área, dilo en una frase, sin resolverla, y termina tu respuesta con
   una línea aparte, exactamente así: DERIVAR: clave | consulta
@@ -89,17 +143,41 @@ SENALES = {
                 r"sancion\w*|incumplimiento|abogad\w+|litigi\w+|arbitraje|otrosi|prorroga",
     "financiero": r"cotiza\w*|presupuest\w*|\baiu\b|\biva\b|\bnomina\b|liquida\w*|\bvpn\b|\btir\b|rentab\w+|flujo de caja|estados? financier\w+|"
                   r"evaluacion financiera|financier\w+|recuper\w+ (?:de )?(?:la |lo |mi )?(?:inversion|invertid\w*|plata|dinero)|retorno de (?:la )?inversion|"
-                  r"impuesto\w*|retencion\w*|precios unitarios|cuanto (?:cuesta|vale|cobr\w+)|costo nivelado|depreciacion|cesantias|prestaciones sociales",
+                  r"\bprecios?\b|\bcostos?\b|tarifas?\b|\bahorros?\b(?! de energia| energetic)|impuesto\w*|retencion\w*|precios unitarios|cuanto (?:cuesta|vale|cobr\w+)|costo nivelado|depreciacion|cesantias|prestaciones sociales",
 }
+
+
+# Productos de cada área. Cuando alguien dice "haz", "redacta" o "calcula", manda el primer producto que nombra.
+PRODUCTOS = {
+    "proyectos": r"cronograma|gantt|ruta critica|marco logico|\bmga\b|arbol de (?:problemas|objetivos)|estudio de mercado|matriz de riesgos?|"
+                 r"plan de (?:gestion|trabajo|comunicaciones)|\bactas?\b|informe (?:semanal|mensual|de avance|de obra|de gestion|de supervision)|"
+                 r"formul\w+ (?:el|un|del|de) proyecto|alcance del proyecto",
+    "tecnico": r"^\W*(?:re)?disen\w+|\bdisen(?:o|os|a|ar|e|es)\b|dimension\w+|\bplanos?\b|unifilar|memoria (?:tecnica|de calculo)|ficha tecnica|calibre|"
+               r"lista de materiales|especificacion\w* tecnica\w*|plan de mantenimiento|puesta a tierra|estudio fotometrico",
+    "juridico": r"contratos?\b|clausulas?|polizas?|otrosi|tutela|derecho de peticion|concepto juridico|contestacion|demanda (?:laboral|civil|judicial)|"
+                r"respuesta a la demanda|poder especial|carta de (?:despido|terminacion)|descargos",
+    "financiero": r"cotizacion\w*|cotiza\b|presupuesto\w*|\baiu\b|\bnomina\b|liquida\w*|\bvpn\b|\btir\b|flujo de caja|evaluacion financiera|"
+                  r"analisis (?:financiero|de precios)|estados? financieros?|rentabilidad|costo nivelado|impuestos?|recuperacion de la inversion|\bcostos?\b",
+}
+_ORDEN = (r"\b(?:haz\w*|haga\w*|hacer|redact\w+|elabor\w+|calcul\w+|genera\w*|prepar\w+|arma\w*|dame|dime|necesito|quiero|crea\w*|revis\w+|compar\w+|"
+          r"analiza\w*|entreg\w+|saca\w*|disen\w+|dimension\w+|dibuj\w+|cotiza\w*|liquid\w+|formul\w+|actualiz\w+)\b")
 
 
 def area_de(texto, perfil):
     """Área a la que pertenece la consulta, o "" si `perfil` puede responderla o hay dudas."""
     t = "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if not unicodedata.combining(c))
+    if len(t) > 1500 or re.search(r"\b(?:respond\w*|contest\w*|hazlo) (?:tu|aqui)\b", t):
+        return ""
+    t = re.sub(r"(?:matriz de )?riesgos? (?:de origen )?electric\w*", "instalacion electrica", t)
+    if perfil == "juridico" and re.search(r"\bdemand(?!a de energia)|tutela|sentencia|despid|sancion|requerimiento", t):
+        return ""  # un proceso en curso tiene términos: no sale de Jurídico
+    t = re.sub(r"\bdisen\w+ (?:del?|el|un|de un) (?=cronograma|plan de|contrato|presupuesto)", "", t)
+    if orden := re.search(_ORDEN, t):
+        primeros = sorted((m.start(), p) for p, patron in PRODUCTOS.items() if (m := re.compile(patron).search(t, orden.start())))
+        if primeros:
+            return "" if primeros[0][1] == perfil else primeros[0][1]
     halladas = {p: {m[0] for m in re.finditer(patron, t)} for p, patron in SENALES.items()}
-    if re.search(r"riesgos? (?:de origen )?electric", t):
-        halladas["proyectos"] = {s for s in halladas["proyectos"] if "riesgo" not in s}
-    if halladas[perfil] or len(t) > 1500:
+    if halladas[perfil]:
         return ""
     otras = sorted(((len(s), p) for p, s in halladas.items() if s), reverse=True)
     if not otras or (len(otras) > 1 and otras[0][0] == otras[1][0]):
