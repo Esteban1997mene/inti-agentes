@@ -3,17 +3,23 @@
 import hmac
 import importlib
 import os
+from types import SimpleNamespace
 
 import streamlit as st
 
 import conocimiento as base
+import entregables
 import ia
+import libros
 import motor
+import normas
 import perfiles
+import solar
+import taller
 
 # Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
 # estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
-for modulo in (perfiles, motor, base, ia):
+for modulo in (perfiles, normas, motor, base, ia, solar, libros, entregables, taller):
     fecha = os.stat(modulo.__file__).st_mtime_ns
     if getattr(modulo, "FECHA_CARGA", None) != fecha:
         importlib.reload(modulo)
@@ -72,6 +78,7 @@ TOKEN = secreto("GITHUB_TOKEN")
 REPO = secreto("REPO_CONOCIMIENTO").removeprefix("https://github.com/").strip("/")
 CLAVES = {i: secreto(d["secreto"]) for i, d in ia.IAS.items()}
 MODELOS = {i: secreto(d["ajuste"], d["modelo"]) for i, d in ia.IAS.items()}
+MODELO_BUSQUEDA = secreto("MODELO_BUSQUEDA", ia.MODELO_BUSQUEDA)
 DISPONIBLES = [i for i in ia.IAS if CLAVES[i]]
 PERMANENTE = bool(TOKEN and REPO)
 SECCIONES = {base.GENERAL: "Toda la empresa", **{c: p["nombre"] for c, p in PERFILES.items()}}
@@ -166,7 +173,7 @@ def borrar_de_base(seccion, elemento):
 def conocimiento_de(perfil):
     """Documentos y lecciones que usa un especialista: los suyos y los de toda la empresa."""
     elementos = leer_base(perfil) + leer_base(base.GENERAL)
-    documentos = [(e["nombre"], e["texto"]) for e in elementos if e["tipo"] == "doc"]
+    documentos = [(e["nombre"], e["texto"]) for e in elementos if e["tipo"] == "doc"] + normas.GUIAS.get(perfil, [])
     lecciones = [e["texto"] for e in sorted(elementos, key=lambda e: e["fecha"], reverse=True)
                  if e["tipo"] == "lec"]
     return documentos, lecciones
@@ -176,6 +183,12 @@ def contar(elementos):
     d = sum(e["tipo"] == "doc" for e in elementos)
     n = len(elementos) - d
     return f"{d} documento{'s' * (d != 1)} · {n} {'lección' if n == 1 else 'lecciones'}"
+
+
+def pedir_texto(i, instrucciones, texto, buscar=False, fuentes=None):
+    """Respuesta completa de una IA. No usa la pantalla, así que sirve en hilos aparte."""
+    modelo = MODELO_BUSQUEDA if buscar and i == "gemini" else MODELOS[i]
+    return "".join(ia.generar(i, CLAVES[i], modelo, instrucciones, [{"rol": "user", "texto": texto}], buscar, fuentes))
 
 
 def leer_archivo(archivo):
@@ -210,6 +223,10 @@ def pagina_inicio():
                 texto = "Continuar conversación" if estado.chats[clave] else "Consultar"
                 if st.button(texto, key=f"abrir_{clave}", width="stretch"):
                     st.switch_page(PAGINAS[clave])
+    st.subheader("¿Necesitas un entregable?", anchor=False)
+    with st.container(horizontal=True):
+        for pagina in CREAR:
+            st.page_link(pagina)
 
 
 # ---------- Página: conversación ----------
@@ -377,7 +394,7 @@ def es_profundo():
 
 
 def modelo_de(i, buscar):
-    return secreto("MODELO_BUSQUEDA", ia.MODELO_BUSQUEDA) if buscar and i == "gemini" else MODELOS[i]
+    return MODELO_BUSQUEDA if buscar and i == "gemini" else MODELOS[i]
 
 
 def responder_una(i, instrucciones, preparar, buscar):
@@ -656,13 +673,22 @@ def crear_pagina_chat(perfil):
 
 PAGINAS = {p: crear_pagina_chat(p) for p in PERFILES}
 INICIO = st.Page(pagina_inicio, title="Inicio", icon=":material/home:", default=True)
+CTX = SimpleNamespace(disponibles=DISPONIBLES, formatos=FORMATOS, generar=pedir_texto, nombre_ia=nombre_ia, mostrar=mostrar,
+                      avisar=avisar, leer_archivo=leer_archivo, conocimiento_de=conocimiento_de, guardar=guardar_en_base)
+CREAR = [
+    st.Page(lambda: taller.pagina_documentos(CTX), title="Documentos", icon=":material/description:", url_path="documentos"),
+    st.Page(lambda: taller.pagina_solar(CTX), title="Diseño solar", icon=":material/architecture:", url_path="diseno-solar"),
+    st.Page(lambda: taller.pagina_excel(CTX), title="Excel", icon=":material/table_chart:", url_path="excel"),
+    st.Page(lambda: taller.pagina_fichas(CTX), title="Fichas técnicas", icon=":material/find_in_page:", url_path="fichas"),
+]
 AJUSTES = [
     st.Page(pagina_conocimiento, title="Conocimiento", icon=":material/library_books:", url_path="conocimiento"),
     st.Page(pagina_conexiones, title="Conexiones", icon=":material/hub:", url_path="conexiones"),
 ]
 
 pedir_acceso()
-actual = st.navigation({"": [INICIO], "Especialistas": list(PAGINAS.values()), "Configuración": AJUSTES})
+actual = st.navigation({"": [INICIO], "Especialistas": list(PAGINAS.values()), "Crear": CREAR,
+                        "Configuración": AJUSTES})
 if aviso := estado.pop("aviso", None):
     st.toast(aviso, duration="long")
 if not DISPONIBLES:
