@@ -221,7 +221,8 @@ def pintar_proceso(m):
             st.markdown(f":{color}[{icono} {titulo}]")
     if m.get("propuestas"):
         with st.expander(f":material/hub: Qué propuso cada IA ({len(m['propuestas'])})"):
-            for pestana, (i, texto) in zip(st.tabs([nombre_ia(i) for i in m["propuestas"]]),
+            for pestana, (i, texto) in zip(st.tabs(
+                    [f"{nombre_ia(i)} · {m['tiempos'][i]} s" for i in m["propuestas"]]),
                                            m["propuestas"].items()):
                 pestana.markdown(mostrar(texto))
     if m.get("nota"):
@@ -293,6 +294,8 @@ def opciones_chat(perfil):
                                       format_func=nombre_ia, default=otras[:1], key=f"revisoras_{principal}")
             if "gemini" in (principal, *(companeras if principal == INTI else [])):
                 buscar = st.toggle("Buscar en internet", key="buscar")
+            st.toggle("Análisis profundo", key="profundo",
+                      help="Las IA razonan más y se les da más tiempo. Úsalo en consultas difíciles.")
         if estado.adjuntos[perfil]:
             st.caption("Adjuntos de esta conversación")
             for nombre in list(estado.adjuntos[perfil]):
@@ -356,6 +359,10 @@ def responder(perfil, entrada, principal, companeras, buscar):
     return True
 
 
+def es_profundo():
+    return bool(estado.get("profundo"))
+
+
 def modelo_de(i, buscar):
     return secreto("MODELO_BUSQUEDA", ia.MODELO_BUSQUEDA) if buscar and i == "gemini" else MODELOS[i]
 
@@ -366,7 +373,8 @@ def responder_una(i, instrucciones, preparar, buscar):
     mensajes, internas = preparar(i)
     texto, web = "", {}
     try:
-        for parte in ia.generar(i, CLAVES[i], modelo_de(i, buscar), instrucciones, mensajes, buscar, web):
+        for parte in ia.generar(i, CLAVES[i], modelo_de(i, buscar), instrucciones, mensajes, buscar, web,
+                                es_profundo()):
             texto += parte
             espacio.markdown(mostrar(texto))
         if not texto.strip():
@@ -386,31 +394,35 @@ def responder_inti(integrantes, instrucciones, preparar, buscar):
         internas += fuentes
         busca = buscar and i == "gemini"
         # Los datos se fijan aquí porque cada consulta corre en un hilo aparte.
-        trabajos[i] = lambda i=i, m=mensajes, b=busca, modelo=modelo_de(i, buscar): "".join(
-            ia.generar(i, CLAVES[i], modelo, instrucciones, m, b, web))
+        trabajos[i] = lambda i=i, m=mensajes, b=busca, modelo=modelo_de(i, buscar), hondo=es_profundo(): "".join(
+            ia.generar(i, CLAVES[i], modelo, instrucciones, m, b, web, hondo))
 
-    with st.status(f"INTI está consultando {len(trabajos)} IA…") as avance:
-        for i, texto, error in ia.consultar_en_paralelo(trabajos):
-            if error:
-                fallas.append(ia.explicar_error(error, nombre_ia(i)))
-                st.write(f":material/close: {fallas[-1]}")
-            else:
-                propuestas[i] = texto
-                st.write(f":material/check: {nombre_ia(i)} respondió")
-        avance.update(label="INTI está uniendo las respuestas…" if len(propuestas) > 1 else "Consulta terminada")
+    tiempos, espera = {}, {"maximo": 110, "gracia": 40} if es_profundo() else {}
+    avance = st.status(f"INTI está consultando {len(trabajos)} IA…")
+    espacio = st.empty()
+    for i, texto, error, segundos in ia.consultar_en_paralelo(trabajos, **espera):
+        if error:
+            fallas.append(ia.explicar_error(error, nombre_ia(i)))
+            avance.write(f":material/close: {fallas[-1]}")
+            continue
+        propuestas[i], tiempos[i] = texto, round(segundos)
+        avance.write(f":material/check: {nombre_ia(i)} respondió en {tiempos[i]} s")
+        if len(propuestas) == 1:  # se puede ir leyendo mientras llegan las demás
+            espacio.markdown(f":gray[Respuesta preliminar de {nombre_ia(i)}. INTI la está comparando…]\n\n"
+                             + mostrar(texto))
+    avance.update(label="INTI está uniendo las respuestas…" if len(propuestas) > 1 else "Consulta terminada")
     if not propuestas:
         st.error("Ninguna IA pudo responder. " + " ".join(fallas))
         return None
 
     mensaje = {"rol": "assistant", "ia": INTI, "propuestas": propuestas, "web": web, "acuerdo": "",
-               "diferencias": "", "internas": list(dict.fromkeys(internas))}
+               "diferencias": "", "tiempos": tiempos, "internas": list(dict.fromkeys(internas))}
     notas = ["No participaron todas. " + " ".join(fallas)] if fallas else []
     orden = sorted(propuestas, key=ia.ORDEN_DIRECTORA.index)
     if len(propuestas) == 1:
         notas.append("Respondió una sola IA, así que no hubo comparación.")
         return {**mensaje, "texto": propuestas[orden[0]], "nota": " ".join(notas)}
 
-    espacio = st.empty()
     for directora in orden:
         limite = ia.IAS[directora]["contexto"]
         mensajes, _ = preparar(directora, 0.6)
@@ -421,7 +433,7 @@ def responder_inti(integrantes, instrucciones, preparar, buscar):
         texto = ""
         try:
             for parte in ia.generar(directora, CLAVES[directora], MODELOS[directora],
-                                    instrucciones + ia.DIRECTORA, mensajes):
+                                    instrucciones + ia.DIRECTORA, mensajes, profundo=es_profundo()):
                 texto += parte
                 espacio.markdown(mostrar(ia.separar_acuerdo(texto)[0]))
             respuesta, acuerdo, diferencias = ia.separar_acuerdo(texto)
