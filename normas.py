@@ -13,6 +13,13 @@ RETIE, reglamento técnico de instalaciones eléctricas. VERIFICADO.
 Resolución MinMinas 40117 de 2024, modificada por la 40304 de 2025 (transiciones) y por la 40284 del 23 de junio de 2026, publicada el 1 de julio de 2026. La anterior, 90708 de 2013, dejó de aplicar a obras iniciadas desde el 1 de enero de 2026.
 Obras iniciadas antes del 1 de enero de 2026 pueden demostrar conformidad con la 90708 de 2013. La fecha de inicio se prueba con el acta de inicio firmada o el contrato de obra.
 
+DISEÑO SEGÚN EL RETIE (Libro 3 de la Resolución 40284 de 2026). VERIFICADO.
+Artículo 3.3.1: exige diseño, entre otros, para fuentes renovables de 10 kVA o más, instituciones de enseñanza, atención al público e instalaciones individuales de más de 15 kVA.
+Artículo 3.3.1.1, diseño detallado, literales a a x: riesgos eléctricos, rayos, cargas y armónicos, aislamiento, cortocircuito y arco, nivel de tensión, campos electromagnéticos, transformadores, puesta a tierra, conductor económico, especificación de conductores, cálculo mecánico, coordinación de protecciones, canalizaciones, pérdidas, regulación, áreas clasificadas, unifilares, planos, especificaciones, distancias de seguridad, desviaciones, otros estudios y selección de equipos de generación. Lo que no aplique se justifica.
+Artículo 3.17.23, paneles solares: rótulo de fuente fotovoltaica en canalizaciones y cajas, placa con tensión y corriente máximas, desconexión simultánea y de fácil acceso, cable certificado fotovoltaico, conectores MC4 compatibles, canalización metálica para corriente continua en interiores, protección contra arco desde 80 V, contra falla a tierra y evaluación de rayos.
+Artículo 3.17.21, inversores: caída máxima del 3 % en la salida y cese de energización en máximo 2 segundos al perder la red. Artículos 3.18.2 y 3.18.3: potencia no mayor a la aprobada por el operador, capacidad interruptiva suficiente y directorio de desconexión.
+Colores, título 5: 208/120 V amarillo, azul y rojo; 480/277 y 440 V café, naranja y amarillo; neutro blanco; tierra verde o desnudo; positivo rojo; negativo negro o blanco según el inversor.
+
 RETILAP, reglamento técnico de iluminación y alumbrado público. VERIFICADO.
 Resolución MinMinas 40150 de 2024, modificada por la 40318 de 2025 (transiciones) y por la 40286 del 23 de junio de 2026, publicada el 1 de julio de 2026. Está en cuatro libros. Texto compilado en la página de MinEnergía, sección reglamentos técnicos.
 Obras iniciadas antes del 1 de enero de 2026 pueden demostrar conformidad con la 180540 de 2010, con acta de inicio o contrato como prueba.
