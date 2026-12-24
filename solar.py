@@ -7,6 +7,7 @@ base de ingeniería: lo revisa y firma un profesional con matrícula.
 
 import io
 import math
+import os
 from datetime import date
 
 import ezdxf
@@ -21,6 +22,9 @@ COBRE = {
     "400 kcmil": (335, 380, 0.1053), "500 kcmil": (380, 430, 0.0845),
 }
 CALIBRES = list(COBRE)
+SECCION = dict(zip(COBRE, (3.31, 5.26, 8.37, 13.3, 21.15, 33.62, 53.49, 67.43, 85.01, 107.2, 126.7, 152.0, 177.3, 202.7, 253.4)))
+CAPACIDADES = [10, 14, 18, 22, 25, 35, 42, 50, 65, 100]  # kA normalizados
+T_DESPEJE, K_COBRE = 0.02, 115  # disparo magnético y aislamiento termoplástico, IEC 60364-5-54
 MAX_PROTECCION = {"12 AWG": 20, "10 AWG": 30}  # NTC 2050, 240.4(D)
 PROTECCIONES = [15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 110, 125, 150, 175, 200, 225, 250,
                 300, 350, 400, 450, 500, 600, 700, 800, 1000]
@@ -60,12 +64,12 @@ def _factor_temperatura(ambiente):
     raise ErrorDiseno("La temperatura ambiente no puede superar 70 °C.")
 
 
-def _conductor(continua, maxima, proteccion, longitud, corriente, tension, caida_max, factor, k, minimo):
+def _conductor(continua, maxima, proteccion, longitud, corriente, tension, caida_max, factor, k, minimo, seccion_min=0.0):
     """Menor calibre que cumple ampacidad, protección y caída de tensión."""
     for c in CALIBRES[CALIBRES.index(minimo):]:
         a75, a90, r = COBRE[c]
         corregida = a90 * factor
-        if a75 < continua or corregida < maxima:
+        if a75 < continua or corregida < maxima or SECCION[c] < seccion_min:
             continue
         if proteccion:
             admisible = min(a75, corregida)
@@ -77,6 +81,21 @@ def _conductor(continua, maxima, proteccion, longitud, corriente, tension, caida
             return {"calibre": c, "ampacidad": a75, "corregida": corregida, "caida": caida}
     raise ErrorDiseno(f"Ningún calibre hasta 500 kcmil cumple en un tramo de {longitud:g} m con {corriente:.0f} A. "
                       "Acorta el recorrido, sube la tensión o divide el sistema.")
+
+
+def _cortocircuito(d, r, red):
+    """Corriente de cortocircuito trifásica o entre fases en el tablero general, en kA."""
+    v, s = red["tension"], d["trafo_kva"] * 1000
+    trifasico = red["fases"] == 3 or v == 208
+    z_trafo = v ** 2 / s * d["trafo_z"] / 100
+    r_cable = COBRE[d["cal_acometida"]][2] * d["long_acometida"] / 1000 * (1 if trifasico else 2)
+    red_ka = v / ((math.sqrt(3) if trifasico else 1) * math.hypot(z_trafo, r_cable)) / 1000
+    aporte = 1.2 * r["kw_ac"] / ((math.sqrt(3) if red["fases"] == 3 else 1) * v)
+    total = red_ka + aporte
+    capacidad = next((c for c in CAPACIDADES if c >= total), None)
+    if capacidad is None:
+        raise ErrorDiseno(f"El cortocircuito calculado ({total:.0f} kA) supera 100 kA. Revisa el transformador y su impedancia.")
+    return {"red": red_ka, "aporte": aporte, "total": total, "capacidad": capacidad}
 
 
 def dimensionar(d):
@@ -143,12 +162,16 @@ def dimensionar(d):
 
     # Circuitos de corriente alterna
     red = REDES[d["red"]]
+    r["icc"] = _cortocircuito(d, r, red)
+    seccion_min = r["icc"]["total"] * 1000 * math.sqrt(T_DESPEJE) / K_COBRE
     raiz, k = (math.sqrt(3), math.sqrt(3)) if red["fases"] == 3 else (1, 2)
     for nombre, potencia, longitud in (("ac_inv", d["inv_kw"], d["long_ac_inv"]), ("ac_gen", r["kw_ac"], d["long_ac"])):
         corriente = potencia * 1000 / (raiz * red["tension"])
         proteccion = _proteccion(1.25 * corriente)
+        # RETIE 3.17.21: máximo 3 % entre el inversor y el punto de conexión
+        limite = min(d["caida_ac"], 3 - r["ac_inv"]["caida"]) if nombre == "ac_gen" else d["caida_ac"]
         c = _conductor(1.25 * corriente, corriente, proteccion, longitud, corriente, red["tension"],
-                       d["caida_ac"], factor, k, "12 AWG")
+                       limite, factor, k, "12 AWG", seccion_min)
         r[nombre] = {**c, "corriente": corriente, "diseno": 1.25 * corriente, "proteccion": proteccion,
                      "tierra": _tierra(proteccion)}
 
@@ -299,11 +322,11 @@ Límite adoptado de caída de tensión en AC: {_n(d['caida_ac'], 1)} % por tramo
 
 ## Verificaciones pendientes antes de construir
 
-- Cortocircuito en el punto de conexión y capacidad interruptiva de las protecciones.
+- Dato de cortocircuito del operador de red, para confirmar la capacidad interruptiva.
 - Coordinación de protecciones, sistema de puesta a tierra y evaluación de riesgo por rayos.
 - Sombras, estado de la cubierta y recorrido real de canalizaciones.
 - Disponibilidad de red y trámite de conexión con el operador, según la Resolución CREG 174 de 2021 y sus modificaciones.
-- Cumplimiento del RETIE vigente (Resolución 40117 de 2024, modificada por la 40284 de 2026) y certificación de los productos.
+- Certificación de producto de cada equipo y lista de los 24 puntos del RETIE, al final de esta memoria.
 - Revisión y firma de un ingeniero con matrícula profesional.
 """
 
@@ -376,180 +399,108 @@ def _dps(msp, x, y, capa):
         msp.add_line((x - w, y - 14 - i), (x + w, y - 14 - i), dxfattribs={"layer": "TIERRA"})
 
 
-def plano_unifilar(d, r):
-    """Diagrama unifilar en milímetros, formato A3."""
-    doc = _nuevo(ezdxf.units.MM)
-    msp = doc.modelspace()
-    _rotulo(msp, d, "DIAGRAMA UNIFILAR", "E-01", "SIN ESCALA")
-    red = REDES[d["red"]]
-    _texto(msp, f"SISTEMA SOLAR FOTOVOLTAICO DE {_n(r['kwp'], 2)} kWp / {_n(r['kw_ac'], 1)} kW AC", 210, 281, 5, Al.CENTER)
-
-    visibles = r["inversores"] if r["inversores"] <= 3 else 1
-    paso = 58
-    y_arriba = 246
-    centros = [y_arriba - i * paso for i in range(visibles)]
-    x_barra = 262
-    for i, y in enumerate(centros):
-        nombre = f"INV-{i + 1}" if visibles == r["inversores"] else f"INV-1 A INV-{r['inversores']} (TÍPICO)"
-        # Generador fotovoltaico
-        _rect(msp, 16, y - 9, 30, 18, "MODULOS")
-        for k in (1, 2):
-            msp.add_line((16 + 10 * k, y - 9), (16 + 10 * k, y + 9), dxfattribs={"layer": "MODULOS"})
-        msp.add_line((16, y), (46, y), dxfattribs={"layer": "MODULOS"})
-        _texto(msp, f"GENERADOR FV {i + 1}", 31, y + 18.5, 2.6, Al.CENTER)
-        _texto(msp, f"{r['cadenas_inv']} cadena(s) x {r['serie']} mód. de {_n(d['mod_wp'])} Wp", 31, y + 14.7, 2.2, Al.CENTER)
-        _texto(msp, f"{_n(r['cadenas_inv'] * r['serie'] * d['mod_wp'] / 1000, 2)} kWp  Voc máx {_n(r['voc_cadena'])} V",
-               31, y + 11, 2.2, Al.CENTER)
-        # Tramo DC
-        for a, b in ((46, 77), (87, 140)):
-            msp.add_line((a, y), (b, y), dxfattribs={"layer": "CIRCUITO_DC"})
-        _seccionador(msp, 82, y, "CIRCUITO_DC")
-        _texto(msp, "Seccionador DC", 82, y + 9, 2.2, Al.CENTER)
-        _texto(msp, f"≥ {_n(r['voc_cadena'])} V", 82, y + 5.6, 2.2, Al.CENTER)
-        _dps(msp, 106, y, "CIRCUITO_DC")
-        _texto(msp, "DPS DC tipo 2", 111, y - 9, 2.2)
-        cable = f"2x{r['dc']['calibre']} Cu FV + T"
-        _texto(msp, cable, 120, y + 5.6, 2.2, Al.CENTER)
-        _texto(msp, f"por cadena, {_n(d['long_dc'])} m, ΔV {_n(r['dc']['caida'], 2)} %", 120, y + 2.2, 2.2, Al.CENTER)
-        if r["fusible"]:
-            _rect(msp, 54, y - 1.5, 9, 3, "CIRCUITO_DC")
-            _texto(msp, f"gPV {r['fusible']} A", 58.5, y - 5.5, 2.2, Al.CENTER)
-        # Inversor
-        _rect(msp, 140, y - 11, 26, 22, "EQUIPOS")
-        msp.add_line((140, y - 11), (166, y + 11), dxfattribs={"layer": "EQUIPOS"})
-        _texto(msp, "= DC", 143, y + 5, 3)
-        _texto(msp, "~ AC", 154, y - 8, 3)
-        _texto(msp, nombre, 153, y + 17.5, 2.6, Al.CENTER)
-        _texto(msp, f"{_n(d['inv_kw'], 1)} kW  {d['red']}", 153, y + 13.7, 2.2, Al.CENTER)
-        # Tramo AC del inversor
-        ac = r["ac_inv"]
-        for a, b in ((166, 199), (209, x_barra)):
-            msp.add_line((a, y), (b, y), dxfattribs={"layer": "CIRCUITO_AC"})
-        _breaker(msp, 204, y, "CIRCUITO_AC")
-        _texto(msp, f"{ac['proteccion']} A  {'3P' if red['fases'] == 3 else '2P'}", 204, y + 5.6, 2.2, Al.CENTER)
-        _texto(msp, f"{red['hilos']}: {ac['calibre']} Cu", 235, y + 5.6, 2.2, Al.CENTER)
-        _texto(msp, f"T {ac['tierra']}, {_n(d['long_ac_inv'])} m, ΔV {_n(ac['caida'], 2)} %", 235, y + 2.2, 2.2, Al.CENTER)
-
-    # Barraje, protección general, medida y red
-    y_eje = centros[0] if visibles == 1 else sum(centros) / visibles
-    if visibles == 2:
-        y_eje = centros[0] - paso / 2
-    msp.add_lwpolyline([(x_barra, centros[-1] - 8), (x_barra, y_arriba + 8)],
-                       dxfattribs={"layer": "EQUIPOS", "const_width": 1.2})
-    _texto(msp, "TABLERO FV", x_barra, y_arriba + 11, 2.6, Al.CENTER)
-    gen = r["ac_gen"]
-    for a, b in ((x_barra, 281), (291, 332), (346, 365), (375, 388)):
-        msp.add_line((a, y_eje), (b, y_eje), dxfattribs={"layer": "CIRCUITO_AC"})
-    _breaker(msp, 286, y_eje, "CIRCUITO_AC")
-    _texto(msp, f"General {gen['proteccion']} A", 286, y_eje + 5.6, 2.2, Al.CENTER)
-    _dps(msp, 301, y_eje, "CIRCUITO_AC")
-    _texto(msp, "DPS AC tipo 2", 306, y_eje - 9, 2.2)
-    _texto(msp, f"{red['hilos']}: {gen['calibre']} Cu", 315, y_eje + 12.5, 2.2, Al.CENTER)
-    _texto(msp, f"T {gen['tierra']}, {_n(d['long_ac'])} m, ΔV {_n(gen['caida'], 2)} %", 315, y_eje + 9.1, 2.2, Al.CENTER)
-    _rect(msp, 332, y_eje - 9, 14, 18, "EQUIPOS")
-    _texto(msp, "TABLERO", 339, y_eje + 1, 2.2, Al.CENTER)
-    _texto(msp, "GENERAL", 339, y_eje - 3, 2.2, Al.CENTER)
-    msp.add_line((339, y_eje - 9), (339, y_eje - 20), dxfattribs={"layer": "CIRCUITO_AC"})
-    msp.add_lwpolyline([(337, y_eje - 17), (339, y_eje - 21), (341, y_eje - 17)], dxfattribs={"layer": "CIRCUITO_AC"})
-    _texto(msp, "Cargas", 339, y_eje - 25, 2.2, Al.CENTER)
-    msp.add_circle((370, y_eje), 5, dxfattribs={"layer": "EQUIPOS"})
-    _texto(msp, "kWh", 370, y_eje - 1, 2.2, Al.CENTER)
-    _texto(msp, "Medidor", 370, y_eje + 11, 2.2, Al.CENTER)
-    _texto(msp, "bidireccional", 370, y_eje + 7.6, 2.2, Al.CENTER)
-    for x in (392, 398):
-        msp.add_circle((x, y_eje), 4, dxfattribs={"layer": "EQUIPOS"})
-    _texto(msp, "Red del OR", 397, y_eje - 9, 2.2, Al.CENTER)
-    if r["bateria"]:
-        b = r["bateria"]
-        y = centros[0]
-        msp.add_line((153, y - 11), (153, y - 18), dxfattribs={"layer": "CIRCUITO_DC"})
-        _rect(msp, 141, y - 27, 24, 9, "EQUIPOS")
-        _texto(msp, "BATERÍAS", 153, y - 22, 2.2, Al.CENTER)
-        _texto(msp, f"{b['unidades']} x {_n(d['bat_kwh'], 2)} kWh", 153, y - 25.5, 2.2, Al.CENTER)
-
-    # Cuadros
-    def cuadro(x, y, titulo, filas, anchos):
-        _texto(msp, titulo, x, y + 2, 2.8)
-        total = sum(anchos)
-        for i, fila in enumerate(filas):
-            yy = y - 6 * (i + 1)
-            _rect(msp, x, yy, total, 6, "MARCO")
-            xx = x
-            for t, w in zip(fila, anchos):
-                _texto(msp, str(t), xx + 1.5, yy + 1.9, 2.2)
-                xx += w
-        xx = x
-        for w in anchos[:-1]:
-            xx += w
-            msp.add_line((xx, y), (xx, y - 6 * len(filas)), dxfattribs={"layer": "MARCO"})
-
-    cuadro(12, 88, "CUADRO DE PROTECCIONES Y CONDUCTORES", [
-        ("Circuito", "I diseño", "Protección", "Fases", "Tierra", "ΔV"),
-        ("Cadena DC", f"{_n(r['i_dc_diseno'], 1)} A", f"{r['fusible']} A gPV" if r["fusible"] else "No requiere",
-         r["dc"]["calibre"], "10 AWG", f"{_n(r['dc']['caida'], 2)} %"),
-        ("Salida inversor", f"{_n(ac['diseno'], 1)} A", f"{ac['proteccion']} A", ac["calibre"], ac["tierra"],
-         f"{_n(ac['caida'], 2)} %"),
-        ("Acometida FV", f"{_n(gen['diseno'], 1)} A", f"{gen['proteccion']} A", gen["calibre"], gen["tierra"],
-         f"{_n(gen['caida'], 2)} %"),
-    ], [30, 22, 28, 24, 22, 18])
-    notas = ["NOTAS",
-             "1. Conductores de cobre. Canalización y capacidad interruptiva por definir según cortocircuito.",
-             "2. Todas las partes metálicas, módulos y estructura se conectan a la misma puesta a tierra.",
-             "3. Instalación según RETIE vigente y NTC 2050. Conexión según CREG 174 de 2021 y sus modificaciones.",
-             "4. El inversor debe tener protección anti-isla. Señalizar las dos fuentes de energía."]
-    for i, t in enumerate(notas):
-        _texto(msp, t, 12, 54 - 5 * i, 2.8 if i == 0 else 2.3)
-    return doc
-
-
 def plano_planta(d, r):
-    """Distribución de módulos en la cubierta, en metros."""
+    """Distribución de módulos, rutas de cable y equipos, en metros."""
     doc = _nuevo(ezdxf.units.M)
     msp = doc.modelspace()
     largo, ancho, p = d["techo_largo"], d["techo_ancho"], r["planta"]
     escala = next((e for e in (20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 5000)
-                   if largo * 1000 / e <= 350 and ancho * 1000 / e <= 195), 10000)
+                   if largo * 1000 / e <= 340 and ancho * 1000 / e <= 155), 10000)
     e = escala / 1000  # metros por milímetro de papel
     x0 = -(420 * e - largo) / 2
-    y0 = -(75 * e + (195 * e - ancho) / 2)
-    _rotulo(msp, d, "PLANTA DE MÓDULOS", "E-02", f"1:{escala} (A3)", e, x0, y0)
+    y0 = -(108 * e + (155 * e - ancho) / 2)
+    _rotulo(msp, d, "PLANTA DE CUBIERTA Y RUTAS", "E-02", f"1:{escala} (A3)", e, x0, y0)
     _rect(msp, 0, 0, largo, ancho, "CUBIERTA")
-    puestos = 0
-    y = d["borde"]
+    borde = d["borde"]
+    ruta_dc, ruta_t = (borde * .6, borde * .3) if borde >= .2 else (-3 * e, -5 * e)
+    puestos, y, filas = 0, borde, []
     for fila in range(p["filas"]):
-        for col in range(p["columnas"]):
-            if puestos >= r["modulos"]:
-                break
-            x = d["borde"] + col * (p["x"] + .02)
+        en_fila = min(p["columnas"], r["modulos"] - puestos)
+        if en_fila <= 0:
+            break
+        for col in range(en_fila):
+            x = borde + col * (p["x"] + .02)
             _rect(msp, x, y, p["x"], p["y"], "MODULOS")
-            cadena = puestos // r["serie"] + 1
-            alto = min(p["x"], p["y"]) * .22
-            _texto(msp, f"C{cadena}", x + p["x"] / 2, y + p["y"] / 2 - alto / 2, alto, Al.CENTER)
+            cadena, posicion = divmod(puestos, r["serie"])
+            alto = min(min(p["x"], p["y"]) * .2, p["x"] / 5.6, 3 * e)
+            _texto(msp, f"C{cadena + 1}-{posicion + 1}", x + p["x"] / 2, y + p["y"] * .6, alto, Al.CENTER)
             puestos += 1
+        fin = borde + en_fila * (p["x"] + .02)
+        filas.append(y)
+        for capa, xr, dy in (("CIRCUITO_DC", ruta_dc, .3), ("TIERRA", ruta_t, .2)):
+            msp.add_line((xr, y + p["y"] * dy), (fin, y + p["y"] * dy), dxfattribs={"layer": capa})
         y += p["y"] + (.02 if fila % 2 == 0 else d["pasillo"])
+
+    # Bajada a los equipos, dibujados debajo de la cubierta
+    base = -9 * e
+    ultimo = filas[-1] + p["y"]
+    for capa, xr, dy in (("CIRCUITO_DC", ruta_dc, .3), ("TIERRA", ruta_t, .2)):
+        msp.add_line((xr, filas[-1] + p["y"] * dy), (xr, base), dxfattribs={"layer": capa})
+    equipos = [f"CAJA DC ({r['inversores']})", f"INVERSOR ({r['inversores']})", "TABLERO FV", "TABLERO GENERAL"]
+    xe = ruta_t - 4 * e
+    for i, nombre in enumerate(equipos):
+        _rect(msp, xe + 62 * e * i, base - 11 * e, 40 * e, 11 * e, "EQUIPOS")
+        _texto(msp, nombre, xe + (62 * i + 20) * e, base - 6.6 * e, 2.4 * e, Al.CENTER)
+        if i < 3:
+            capa = "CIRCUITO_DC" if i == 0 else "CIRCUITO_AC"
+            msp.add_line((xe + (62 * i + 40) * e, base - 5.5 * e), (xe + 62 * (i + 1) * e, base - 5.5 * e), dxfattribs={"layer": capa})
+            largo_tramo = (d["long_dc"], d["long_ac_inv"], d["long_ac"])[i]
+            _texto(msp, f"{largo_tramo:g} m".replace(".", ",") + (" desde módulos" if i == 0 else ""), xe + (62 * i + 51) * e, base - 4 * e, (1.7 if i == 0 else 2.1) * e, Al.CENTER)
+
     estilo = doc.dimstyles.duplicate_entry("EZDXF", "INTI_COTA")
-    estilo.dxf.dimtxt, estilo.dxf.dimasz, estilo.dxf.dimexe = 3 * e, 2.5 * e, 1.5 * e
-    estilo.dxf.dimexo, estilo.dxf.dimgap, estilo.dxf.dimscale = 1.5 * e, 1 * e, 1
-    estilo.dxf.dimlfac = 1
-    estilo.dxf.dimdec = 2
-    for base, p1, p2, ang in (((0, ancho + 8 * e), (0, ancho), (largo, ancho), 0),
-                              ((-8 * e, 0), (0, 0), (0, ancho), 90)):
-        msp.add_linear_dim(base=base, p1=p1, p2=p2, angle=ang, dimstyle="INTI_COTA",
-                           dxfattribs={"layer": "COTAS"}).render()
+    estilo.dxf.dimtxt, estilo.dxf.dimasz, estilo.dxf.dimexe = 2.6 * e, 2 * e, 1.2 * e
+    estilo.dxf.dimexo, estilo.dxf.dimgap, estilo.dxf.dimscale = 1 * e, .8 * e, 1
+    estilo.dxf.dimlfac, estilo.dxf.dimdec, estilo.dxf.dimzin, estilo.dxf.dimdsep = 1, 2, 0, ord(",")
+    fin_x = borde + p["columnas"] * (p["x"] + .02) - .02
+    cotas = [((0, ancho + 13 * e), (0, ancho), (largo, ancho), 0), ((-13 * e, 0), (0, 0), (0, ancho), 90),
+             ((0, ancho + 6 * e), (borde, ultimo), (min(fin_x, borde + r["modulos"] * (p["x"] + .02) - .02), ultimo), 0),
+             ((largo + 7 * e, 0), (largo, filas[0]), (largo, filas[0] + p["y"]), 90)]
+    if len(filas) > 2:
+        cotas.append(((largo + 7 * e, 0), (largo, filas[1] + p["y"]), (largo, filas[2]), 90))
+    for base_cota, p1, p2, angulo in cotas:
+        msp.add_linear_dim(base=base_cota, p1=p1, p2=p2, angle=angulo, dimstyle="INTI_COTA", dxfattribs={"layer": "COTAS"}).render()
+
+    # Norte y convenciones
+    xn, yn = x0 + 398 * e, y0 + 262 * e
+    msp.add_line((xn, yn), (xn, yn + 16 * e), dxfattribs={"layer": "TEXTO"})
+    msp.add_lwpolyline([(xn - 2.5 * e, yn + 10 * e), (xn, yn + 16 * e), (xn + 2.5 * e, yn + 10 * e)], dxfattribs={"layer": "TEXTO"})
+    _texto(msp, "N", xn, yn + 18 * e, 3.4 * e, Al.CENTER)
+    _texto(msp, "por confirmar", xn, yn - 4 * e, 2 * e, Al.CENTER)
+    for i, (capa, t) in enumerate((("CIRCUITO_DC", "Ruta de conductores DC en canalización metálica"),
+                                   ("TIERRA", "Conductor de tierra de marcos y estructura"), ("CIRCUITO_AC", "Circuitos en corriente alterna"))):
+        yy = y0 + (70 - 5.5 * i) * e
+        msp.add_line((x0 + 12 * e, yy), (x0 + 26 * e, yy), dxfattribs={"layer": capa})
+        _texto(msp, t, x0 + 29 * e, yy - .9 * e, 2.4 * e)
     lineas = [f"{puestos} módulos dibujados de {r['modulos']} requeridos ({_n(d['mod_wp'])} Wp, "
-              f"{_n(d['mod_largo'], 3)} x {_n(d['mod_ancho'], 3)} m)",
-              f"C1, C2...: cadena a la que pertenece cada módulo ({r['serie']} módulos por cadena)",
-              f"Retiro del borde: {_n(d['borde'], 2)} m. Pasillo de mantenimiento cada dos filas: {_n(d['pasillo'], 2)} m",
-              "Verificar en sitio: medidas, orientación, sombras, obstáculos y estructura de la cubierta"]
+              f"{_n(d['mod_largo'], 3)} x {_n(d['mod_ancho'], 3)} m). C1-1: cadena 1, módulo 1.",
+              f"Retiro del borde: {_n(borde, 2)} m. Pasillo de mantenimiento cada dos filas: {_n(d['pasillo'], 2)} m.",
+              f"Carga de módulos: {_n(r['peso'] / r['area'], 1)} kg/m², sin estructura. La cubierta la verifica un ingeniero civil.",
+              "Equipos y rutas son esquemáticos. Verificar en sitio medidas, orientación, sombras y obstáculos."]
     for i, t in enumerate(lineas):
-        _texto(msp, t, x0 + 12 * e, y0 + (37 - 6 * i) * e, 2.8 * e)
+        _texto(msp, t, x0 + 12 * e, y0 + (50 - 6 * i) * e, 2.5 * e)
     return doc
+
+
+def _preparar_letras():
+    """Usa las letras que trae matplotlib: el servidor puede no tener ninguna instalada."""
+    global _letras_listas
+    if _letras_listas:
+        return
+    import matplotlib
+    from ezdxf.fonts import fonts
+    fonts.font_manager.clear()
+    fonts.font_manager.build([os.path.join(matplotlib.get_data_path(), "fonts", "ttf")], support_dirs=False)
+    _letras_listas = True
+
+
+_letras_listas = False
 
 
 def exportar(doc):
     """Devuelve el plano en DXF (para AutoCAD), PDF y PNG."""
     import matplotlib
     matplotlib.use("Agg")
+    _preparar_letras()
     from ezdxf.addons.drawing import Frontend, RenderContext
     from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration, LineweightPolicy
     from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
@@ -560,7 +511,7 @@ def exportar(doc):
     figura = Figure(figsize=(420 / 25.4, 297 / 25.4))
     ejes = figura.add_axes([0, 0, 1, 1])
     config = Configuration(background_policy=BackgroundPolicy.WHITE, lineweight_policy=LineweightPolicy.ABSOLUTE,
-                           lineweight_scaling=1)
+                           lineweight_scaling=1.6)
     contexto, espacio = RenderContext(doc), doc.modelspace()
     contexto.set_current_layout(espacio)
     propiedades = contexto.current_layout_properties
@@ -591,5 +542,7 @@ DATOS_EJEMPLO = {
     "inv_isc_mppt": 20.0, "dc_ac_max": 1.3, "red": "Trifásica 208/120 V",
     "long_dc": 25.0, "long_ac_inv": 5.0, "long_ac": 20.0, "caida_dc": 2.0, "caida_ac": 2.0,
     "techo_largo": 15.0, "techo_ancho": 10.0, "borde": 0.5, "pasillo": 0.6,
+    "trafo_kva": 75.0, "trafo_z": 4.0, "cal_acometida": "2/0 AWG", "long_acometida": 15.0,
+    "principal": 150.0, "barraje": 225.0, "resistividad": 100.0, "ng": 1.0, "altura": 6.0,
     "carga_critica": 0.0, "autonomia": 12.0, "bat_kwh": 5.12, "bat_dod": 90.0, "bat_eficiencia": 92.0,
 }
