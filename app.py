@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import streamlit as st
 
+import automatico
 import conocimiento as base
 import entregables
 import ia
@@ -20,7 +21,7 @@ import taller
 
 # Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
 # estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
-for modulo in (perfiles, normas, motor, base, ia, solar, retie, libros, entregables, taller):
+for modulo in (perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, taller):
     fecha = os.stat(modulo.__file__).st_mtime_ns
     if getattr(modulo, "FECHA_CARGA", None) != fecha:
         importlib.reload(modulo)
@@ -103,7 +104,8 @@ def ias_que_exponen():
 
 
 def mostrar(texto):
-    """Evita que Streamlit confunda los signos de pesos con fórmulas."""
+    """Oculta la línea de traspaso y evita que Streamlit confunda los pesos con fórmulas."""
+    texto = ia.separar_derivacion(texto, PERFILES)[0]
     return texto.replace("$", "\\$")
 
 
@@ -266,7 +268,18 @@ def pintar_mensaje(perfil, m, n, ultimo):
         st.markdown(mostrar(m["texto"]))
         if not es_ia:
             return
+        if m.get("diseno"):
+            if m["diseno"] == estado.get("solar", {}).get("id"):
+                taller.mostrar_solar(CTX, estado.solar)
+            else:
+                st.caption("Los planos de este mensaje se reemplazaron por un diseño posterior.")
         pintar_proceso(m)
+        if ultimo and m.get("derivar"):
+            destino = m["derivar"]
+            if st.button(f"Pasar a {PERFILES[destino]['nombre']}", key=f"derivar_{perfil}_{n}", type="primary",
+                         icon=PERFILES[destino]["icono"], help=m["consulta"]):
+                estado.pendiente[destino] = {"texto": m["consulta"]}
+                st.switch_page(PAGINAS[destino])
         for r in m.get("revisiones", []):
             pintar_revision(r)
         if m.get("internas") or m.get("web"):
@@ -276,7 +289,7 @@ def pintar_mensaje(perfil, m, n, ultimo):
                 for url, titulo in m.get("web", {}).items():
                     st.markdown(f"- [{titulo}]({url})")
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.download_button("Word", crear_word(m["texto"]), f"{perfil}_{n}.docx",
+            st.download_button("Word", crear_word(ia.separar_derivacion(m["texto"], PERFILES)[0]), f"{perfil}_{n}.docx",
                                key=f"word_{perfil}_{n}", icon=":material/download:")
             with st.popover("Enseñar", icon=":material/school:"):
                 with st.form(f"ensenar_{perfil}_{n}", border=False, clear_on_submit=True):
@@ -336,6 +349,8 @@ def opciones_chat(perfil):
                     st.rerun()
         if estado.chats[perfil] and st.button("Nueva conversación", icon=":material/edit_square:", width="stretch"):
             estado.chats[perfil], estado.adjuntos[perfil] = [], {}
+            if perfil == "tecnico":
+                estado.pop("pedido", None), estado.pop("espera_dato", None)
             st.rerun()
     return principal, companeras, buscar
 
@@ -349,11 +364,13 @@ def responder(perfil, entrada, principal, companeras, buscar):
         documentos, lecciones = [], []
         avisar(f"Respondí sin la base de conocimiento. {error}")
     adjuntos = list(estado.adjuntos[perfil].items())
+    if perfil in ("tecnico", "proyectos") and "solar" in estado:
+        adjuntos.append(("Diseño solar actual", estado.solar["memoria"]))
 
     chat.append({"rol": "user", **entrada})
     pintar_mensaje(perfil, chat[-1], len(chat) - 1, False)
 
-    instrucciones = REGLAS_COMUNES + p["instrucciones"]
+    instrucciones = REGLAS_COMUNES + p["instrucciones"] + perfiles.limites(perfil)
     if lecciones:
         instrucciones += "\nLecciones de Intiled:\n" + "\n".join(f"- {x}" for x in lecciones)[:12_000]
     # Las preguntas anteriores ayudan a buscar cuando la nueva es corta ("¿y el plazo?").
@@ -377,6 +394,11 @@ def responder(perfil, entrada, principal, companeras, buscar):
                 f"**Modo demostración.** Aquí respondería el especialista {p['nombre']}. "
                 "Conecta al menos una IA en la página Conexiones para recibir respuestas reales.")})
             return True
+        if perfil == "tecnico" and automatico.parece_pedido(
+                entrada["texto"], "pedido" in estado, estado.get("espera_dato")):
+            if diseno := disenar(entrada["texto"], principal, companeras):
+                chat.append(diseno)
+                return True
         if principal == INTI:
             mensaje = responder_inti(companeras, instrucciones, preparar, buscar)
         else:
@@ -384,10 +406,54 @@ def responder(perfil, entrada, principal, companeras, buscar):
         if not mensaje:
             chat.pop()  # la pregunta sin respuesta no se guarda en el historial
             return False
+        mensaje["texto"], mensaje["derivar"], mensaje["consulta"] = ia.separar_derivacion(
+            mensaje["texto"], [q for q in PERFILES if q != perfil])
         chat.append(mensaje)
         if principal != INTI:
             verificar(mensaje, companeras, entrada["texto"], consulta, adjuntos, documentos)
     return True
+
+
+def disenar(texto, principal, companeras):
+    """Diseño solar pedido en el chat. Devuelve el mensaje, o None si la persona pedía otra cosa."""
+    candidatas = [i for i in ia.ORDEN_DIRECTORA if i in (companeras if principal == INTI else [principal])]
+    leido = "\n".join([texto] + [f"[{n}]\n{t[:12_000]}" for n, t in estado.adjuntos["tecnico"].items()])
+    anterior, espera, habia = estado.get("pedido"), estado.pop("espera_dato", False), "solar" in estado
+    with st.status("Leyendo los datos del diseño…") as avance:
+        datos, entendido = None, False
+        for i in candidatas:
+            try:
+                pedido = leido[:min(ia.IAS[i]["contexto"], 30_000)]
+                contexto = ("La persona responde con un dato que se le pidió para el diseño: disenar es true.\n" if espera else
+                            "Ya existe un diseño; la persona puede estar pidiendo un cambio.\n" if anterior else "")
+                datos = automatico.interpretar(pedir_texto(i, automatico.EXTRAER, f"{contexto}TEXTO:\n{pedido}"), pedido)
+                entendido = True
+                break
+            except Exception as error:
+                avance.write(f":material/close: {ia.explicar_error(error, nombre_ia(i))}")
+        if not entendido or datos is None:
+            avance.update(label="Consulta técnica", state="complete")
+            return None
+        ajuste = bool(anterior) and (espera or automatico.es_cambio(texto, datos))
+        if ajuste:
+            datos = automatico.combinar(anterior, datos)
+        estado.pedido = datos
+        try:
+            avance.update(label="Eligiendo los parámetros que faltan…")
+            d, origen = automatico.completar(datos)
+            avance.update(label="Calculando y dibujando seis planos. Tarda menos de un minuto…")
+            taller.disenar_solar(d)
+        except automatico.FaltaDato as falta:
+            avance.update(label="Falta un dato", state="complete")
+            estado.espera_dato = True
+            return {"rol": "assistant", "texto": str(falta), "revisiones": []}
+        except solar.ErrorDiseno as error:
+            avance.update(label="El diseño no cumple con esos datos", state="error")
+            return {"rol": "assistant", "revisiones": [], "texto": f"No pude cerrar el diseño con esos datos. {error}\n\nDime qué quieres cambiar y lo vuelvo a calcular."}
+        avance.update(label="Diseño listo", state="complete")
+    s = estado.solar
+    return {"rol": "assistant", "revisiones": [], "diseno": s["id"],
+            "texto": automatico.resumen(d, s["r"], s["x"], origen, ajuste and habia)}
 
 
 def es_profundo():
@@ -508,7 +574,7 @@ def pagina_chat(perfil):
         for archivo in escrito.files:
             if (texto := leer_archivo(archivo)) is not None:
                 estado.adjuntos[perfil][archivo.name] = texto
-        if escrito.text.strip():
+        if escrito.text and escrito.text.strip():
             entrada = {"texto": escrito.text.strip()}
         elif estado.adjuntos[perfil]:
             entrada = {"texto": "Revisa lo que adjunté: resume lo esencial y señala lo que requiere atención."}
