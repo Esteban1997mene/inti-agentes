@@ -12,6 +12,11 @@ documentos y entrega una sola respuesta, con el nivel de acuerdo entre ellas.
 |---|---|
 | `perfiles.py` | Instrucciones de cada especialista; es el que más vas a editar |
 | `app.py` | Pantallas de la aplicación |
+| `taller.py` | Páginas para crear documentos, diseños, Excel y fichas |
+| `entregables.py` | Documentos disponibles y sus secciones; aquí agregas otros |
+| `normas.py` | Guía normativa; actualízala cuando cambie una norma |
+| `solar.py` | Cálculo solar y planos DXF, sin IA |
+| `libros.py` | Cotización, nómina y evaluación en Excel, sin IA |
 | `ia.py` | Conexión con cada IA y motor INTI, que las une |
 | `conocimiento.py` | Guarda los documentos y lecciones, y busca en ellos |
 | `motor.py` | Lee PDF, Word y Excel, y crea los archivos Word |
@@ -51,4 +56,7 @@ Opcionales:
 - Las conversaciones se pierden al recargar la página. El conocimiento no, si está
   activo el guardado permanente.
 - Hay una sola clave de acceso para todo el equipo, sin usuarios individuales.
+- Los planos y cálculos son preliminares: los revisa y firma un ingeniero con matrícula.
+- Los documentos jurídicos los revisa un abogado, y la nómina, contabilidad.
+- El diseño solar cubre sistemas conectados a la red. No calcula cortocircuito, estructura ni sombras.
 - No lee documentos escaneados sin OCR.
