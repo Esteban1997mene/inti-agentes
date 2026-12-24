@@ -14,12 +14,13 @@ import libros
 import motor
 import normas
 import perfiles
+import retie
 import solar
 import taller
 
 # Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
 # estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
-for modulo in (perfiles, normas, motor, base, ia, solar, libros, entregables, taller):
+for modulo in (perfiles, normas, motor, base, ia, solar, retie, libros, entregables, taller):
     fecha = os.stat(modulo.__file__).st_mtime_ns
     if getattr(modulo, "FECHA_CARGA", None) != fecha:
         importlib.reload(modulo)
