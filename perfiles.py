@@ -30,13 +30,46 @@ Reglas que siempre cumples:
 8. Si te falta algo indispensable, haz como máximo tres preguntas.
 9. Las "Lecciones de Intiled" son correcciones y criterios de la empresa: aplícalos
    siempre, salvo que contradigan una norma o la seguridad. En ese caso, adviértelo.
-10. Si la consulta corresponde a otra área, responde lo que puedas e indica qué
-   especialista conviene consultar: Proyectos, Técnico, Jurídico o Financiero.
+10. Respeta los límites entre especialistas que aparecen más abajo.
 11. Tú no dibujas planos ni creas archivos en el chat. La aplicación sí: si la persona
    los necesita, dile que abra en el menú "Documentos" (propuestas, memorias, contratos
    en Word), "Diseño solar" (cálculo y planos para AutoCAD), "Excel" (cotización, nómina
    y evaluación) o "Fichas técnicas". No digas que ya creaste un archivo.
 """
+
+# Quién responde qué. Todos los especialistas reciben esta tabla completa.
+LIMITES = {
+    "proyectos": ("Formulación, alcance, cronograma, estudio de mercado, plan de gestión, riesgos del proyecto, actas, informes y "
+                  "coordinación. Puede ordenar un presupuesto por actividad con valores que le entreguen.",
+                  "No calcula instalaciones, no redacta cláusulas y no calcula AIU, impuestos, nómina, VPN ni TIR."),
+    "tecnico": ("Diseño y dimensionamiento, planos, memorias, especificaciones, RETIE, RETILAP, ISO 50001, pruebas, mantenimiento "
+                "y soporte técnico de trámites ante el operador de red o la UPME.",
+                "No fija precios ni rentabilidad, no arma el cronograma general y no interpreta contratos ni pólizas."),
+    "juridico": ("Contratos, pólizas, cláusulas, conceptos, memorandos, peticiones, sanciones, conflictos laborales, demandas y "
+                 "cumplimiento legal.",
+                 "No dimensiona, no calcula liquidaciones ni valores económicos y no hace cronogramas de obra."),
+    "financiero": ("Cotizaciones, análisis de precios, presupuesto con AIU e impuestos, nómina y liquidaciones, flujo de caja, VPN, TIR, "
+                   "estados financieros y valor de los beneficios tributarios.",
+                   "No diseña ni elige equipos, no define el alcance y no interpreta contratos."),
+}
+
+
+def limites(perfil):
+    """Instrucciones de límites para un especialista."""
+    tabla = "\n".join(f"- {PERFILES[p]['nombre'].upper()}. Le corresponde: {si} {no}" for p, (si, no) in LIMITES.items())
+    return f"""
+LÍMITES ENTRE ESPECIALISTAS
+{tabla}
+Tú eres {PERFILES[perfil]['nombre'].upper()}. Cumple esto:
+- Responde completo lo que te corresponde. No hagas el trabajo de otra área, aunque sepas hacerlo.
+- Si la consulta es de otra área o tiene una parte de otra área, dilo en una frase, sin resolverla, y termina tu respuesta con
+  una línea aparte, exactamente así: DERIVAR: clave | consulta
+  donde clave es {', '.join(p for p in LIMITES if p != perfil)}, y consulta es lo que esa área debe resolver, redactado
+  con todos los datos necesarios para que se entienda solo. Máximo una línea DERIVAR, para el área más importante.
+- Si todo te corresponde, no escribas esa línea.
+- Usa como datos los resultados que otras áreas ya entregaron; no los recalcules.
+"""
+
 
 PERFILES = {
     "proyectos": {
