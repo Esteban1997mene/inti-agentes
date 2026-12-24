@@ -102,6 +102,113 @@ def parece_pedido(texto, hay_diseno, espera_dato=False):
     return bool(hay_diseno and re.search(_CAMBIO, t) and (re.search(r"\d", t) or re.search(r"bateria|trifasic|monofasic|bifasic", t)))
 
 
+_N = r"(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?)(?![\d.,]*\d)"
+_TECHO = r"(?:techo|cubierta|terraza|azotea)[^.\d]{0,30}?"
+_LECTURAS = [  # (claves, expresión, factor)
+    (("consumo",), rf"{_N}\s*kwh\s*(?:/|al|por|cada)?\s*(?:mes\b|mensual\w*)", 1),
+    (("consumo",), rf"(?:consum\w*|gast\w*) mensual\w*[^.\d]{{0,15}}?{_N}\s*kwh\b", 1),
+    (("consumo",), rf"{_N}\s*kwh\s*(?:/|al|por|cada)?\s*(?:ano\b|anual\w*)", 1 / 12),
+    (("potencia_kwp",), rf"{_N}\s*kwp\b", 1),
+    (("inv_kw",), rf"inversor(?:es)?\s*(?:de\s*)?{_N}\s*kw\b", 1),
+    (("potencia_kwp",), rf"(?:sistema|planta|proyecto)[a-z ]{{0,30}}? de {_N}\s*kw\b", 1),
+    (("cantidad_modulos",), rf"{_N}\s*(?=(?:modulos|paneles)\b)", 1),
+    (("mod_wp",), rf"(?:modulos?|panel(?:es)?)[a-z ]{{0,15}}? de {_N}\s*wp?\b", 1),
+    (("techo_largo", "techo_ancho"), rf"{_TECHO}{_N}\s*(?:m|metros)?\s*(?:x|por)\s*{_N}\s*(?:m\b|metros\b)(?!\s*cuad)", 1),
+    (("techo_area",), rf"{_TECHO}{_N}\s*(?:m2|m²|metros cuadrados)", 1),
+    (("trafo_kva",), rf"(?:transformador|trafo)[^.\d]{{0,15}}?{_N}\s*kva\b", 1),
+    (("principal",), rf"totalizador[^.\d]{{0,15}}?{_N}\s*(?:a|amperios)\b", 1),
+    (("barraje",), rf"barraje[^.\d]{{0,15}}?{_N}\s*(?:a|amperios)\b", 1),
+    (("cobertura",), rf"(?:cubr\w*|cobertura)[^.\d]{{0,30}}?{_N}\s*(?:%|por ciento)", 1),
+]
+_PIDE = r"\b(disen[aeo]\w*|dimension[ae]\w*|dibuj[ae]\w*|unifilar\w*|planos?)\b"
+_OTRO_TEMA = (r"\b(alumbrado|luminaria\w*|postes?|aislad\w*|bombeo|cost\w*|preci\w*|cotiz\w*|presupuest\w*|rentab\w*|recuper\w*|contrat\w*|"
+              r"cronogram\w*|poliza\w*|document\w*|propuesta\w*|revis\w*|explic\w*|diferenci\w*|cuant\w*|cual\w*|norma\w*|requisit\w*)\b|\?")
+_CON_IA = r"\b(bateri\w*|respaldo|hibrid\w*|cliente|no|sin|menos|excepto|entre|dia|diari\w*)\b"
+
+
+def _numero(texto):
+    if re.fullmatch(r"\d+,\d{3}", texto):
+        return None  # "2,500" puede ser dos mil quinientos o dos y medio: que lo decida la IA
+    if re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d+)?", texto):
+        texto = texto.replace(".", "")
+    return float(texto.replace(",", "."))
+
+
+def _leer_red(t):
+    """Devuelve (red o "", fragmento leído)."""
+    fase = re.search(r"\b(tri|bi|mono)fasic[ao]s?\b", t)
+    voltios = re.search(r"\b\d{3}(?:\s*/\s*\d{3})?\s*(?:v\b|voltios\b)|\b\d{3}\s*/\s*\d{3}\b", t)
+    if not fase or not voltios:
+        return "", [m for m in (fase,) if m]
+    cifras = set(re.findall(r"\d{3}", voltios[0]))
+    opciones = [r for r in solar.REDES if _plano(r).startswith(fase[0][:6]) and cifras <= set(re.findall(r"\d{3}", r))]
+    return (opciones[0], [fase, voltios]) if len(opciones) == 1 else ("", [fase])
+
+
+def leer(texto):
+    """Lee el pedido sin IA, en un instante.
+
+    Devuelve (datos, seguro, sin_leer). `seguro` es True solo si entendió todas las cifras y el
+    pedido es claramente un diseño; si no, conviene preguntarle a la IA.
+    """
+    texto = unicodedata.normalize("NFC", texto)
+    t = _plano(texto)
+    datos, resto, dudas = {}, t, len(t) != len(texto)
+    for claves, patron, factor in _LECTURAS:
+        for m in re.finditer(patron, resto):
+            valores = [_numero(v) for v in m.groups()]
+            if None in valores or any(c in datos for c in claves):
+                dudas = True
+                continue
+            valores = [v * factor for v in valores]
+            if any(not DATOS[c][1] <= v <= DATOS[c][2] for c, v in zip(claves, valores)):
+                dudas = True
+                continue
+            datos.update(zip(claves, valores))
+            resto = resto[:m.start()] + "#" * (m.end() - m.start()) + resto[m.end():]
+    red, partes = _leer_red(resto)
+    if red:
+        datos["red"] = red
+        for m in partes:
+            resto = resto[:m.start()] + "#" * (m.end() - m.start()) + resto[m.end():]
+    elif partes:
+        dudas = True
+    ciudades = {c: m for c in CIUDADES if (m := re.search(rf"\b{c}\b", t))}
+    if len(ciudades) == 1:
+        m = next(iter(ciudades.values()))
+        datos["ubicacion"] = texto[m.start():m.end()]
+    elif ciudades:
+        dudas = True
+    if m := re.search(r"\bpara (?:un|una|el|la|los|las) (.+?)(?=\s+(?:en|con|que|de \d)\b|[,.;:\n]|$)", texto, re.I):
+        datos["proyecto"] = m[1].strip()[:80]
+    sin_leer = re.findall(r"\d+(?:[.,/]\d+)*", resto)
+    datos["baterias"] = False
+    if len({"consumo", "potencia_kwp", "cantidad_modulos"} & set(datos)) > 1:
+        dudas = True
+    otro = bool(re.search(_OTRO_TEMA, t))
+    seguro = not (dudas or sin_leer or otro or re.search(_CON_IA, t))
+    return datos, seguro, sin_leer
+
+
+def lectura_directa(texto, hay_diseno, espera_dato=False):
+    """Datos leídos sin IA, o None si el mensaje tiene algo que conviene que lea una IA."""
+    datos, seguro, _ = leer(texto)
+    utiles = set(datos) - {"baterias", "proyecto"}
+    if not seguro:
+        return None
+    if re.search(_PIDE, _plano(texto)):
+        return datos if "ubicacion" in datos or (hay_diseno and utiles) else None
+    return datos if utiles and (hay_diseno or espera_dato) else None
+
+
+def lectura_de_emergencia(texto):
+    """Si ninguna IA contesta: lo que se alcanzó a leer, con las cifras pendientes. None si no basta."""
+    datos, _, sin_leer = leer(texto)
+    if re.search(_OTRO_TEMA, _plano(texto)) or re.search(r"\b(bateri\w*|respaldo|hibrid\w*)\b", _plano(texto)):
+        return None
+    return (datos, sin_leer) if {"consumo", "potencia_kwp", "cantidad_modulos"} & set(datos) else None
+
+
 def interpretar(salida, texto):
     """Valida lo que extrajo la IA contra el texto original. Devuelve un diccionario o None si no pide diseño."""
     hallado = re.search(r"\{.*\}", salida, re.S)
