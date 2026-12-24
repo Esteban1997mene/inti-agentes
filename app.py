@@ -263,12 +263,21 @@ def pintar_proceso(m):
         st.caption(m["nota"])
 
 
-def traspasar(perfil, destino, texto):
+def traspasar(perfil, destino, texto, consulta=""):
     """Lleva la consulta al especialista que corresponde, con lo último que se habló aquí, y abre su chat."""
-    previos = [m for m in estado.chats[perfil] if "traspaso" not in m][-2:]
+    chat, nombre = estado.chats[perfil], PERFILES[destino]["nombre"]
+    previos = [m for m in chat if "traspaso" not in m][-2:]
     contexto = "\n\n".join(f"{'Usuario' if m['rol'] == 'user' else 'Respuesta'}: {m['texto'][:4000]}" for m in previos if m["texto"] != texto)
-    estado.pendiente[destino] = {"texto": texto, "origen": perfil, "contexto": contexto}
-    estado.adjuntos[destino].update(estado.adjuntos[perfil])
+    if not consulta:  # el traspaso automático deja constancia; con el botón ya se ve la respuesta
+        chat += [{"rol": "user", "texto": texto, "traspaso": destino},
+                 {"rol": "assistant", "traspaso": destino, "texto": f"Esto le corresponde a **{nombre}**. Ya le pasé tu consulta."}]
+    ultimas = [m["texto"] for m in estado.chats[destino] if m["rol"] == "user" and "traspaso" not in m][-1:]
+    if not consulta and ultimas == [texto]:
+        avisar(f"{nombre} ya respondió esta consulta.")
+    else:
+        avisar(f"{PERFILES[perfil]['nombre']} le pasó tu consulta a {nombre}.")
+        estado.pendiente[destino] = {"texto": consulta or texto, "origen": perfil, "contexto": contexto}
+        estado.adjuntos[destino].update(estado.adjuntos[perfil])
     st.switch_page(PAGINAS[destino])
 
 
@@ -294,7 +303,7 @@ def pintar_mensaje(perfil, m, n, ultimo):
             destino = m["derivar"]
             if st.button(f"Pasar a {PERFILES[destino]['nombre']}", key=f"derivar_{perfil}_{n}", type="primary",
                          icon=PERFILES[destino]["icono"], help=m["consulta"]):
-                traspasar(perfil, destino, m["consulta"])
+                traspasar(perfil, destino, "", m["consulta"])
         for r in m.get("revisiones", []):
             pintar_revision(r)
         if m.get("internas") or m.get("web"):
@@ -418,12 +427,15 @@ def responder(perfil, entrada, principal, companeras, buscar):
                 chat.append(diseno)
                 return True
         if principal == INTI:
-            mensaje = responder_inti(companeras, instrucciones, preparar, buscar)
+            mensaje = responder_inti(companeras, instrucciones, preparar, buscar, perfil if "origen" not in entrada else "")
         else:
             mensaje = responder_una(principal, instrucciones, preparar, buscar)
         if not mensaje:
             chat.pop()  # la pregunta sin respuesta no se guarda en el historial
             return False
+        if "origen" not in entrada and (destino := mensaje.get("traspaso") or es_de_otra(perfil, mensaje["texto"])):
+            chat.pop()
+            traspasar(perfil, destino, entrada["texto"])
         mensaje["texto"], mensaje["derivar"], mensaje["consulta"] = ia.separar_derivacion(
             mensaje["texto"], [q for q in PERFILES if q != perfil])
         chat.append(mensaje)
@@ -513,8 +525,17 @@ def responder_una(i, instrucciones, preparar, buscar):
     return {"rol": "assistant", "texto": texto, "ia": i, "internas": internas, "web": web, "revisiones": []}
 
 
-def responder_inti(integrantes, instrucciones, preparar, buscar):
-    """Consulta a todas las IA a la vez y une sus propuestas en una sola respuesta."""
+def es_de_otra(perfil, texto):
+    """Área a la que remite una respuesta que solo dice "esto no me corresponde"; "" si sí respondió algo."""
+    limpio, area, _ = ia.separar_derivacion(ia.separar_acuerdo(texto)[0], [q for q in PERFILES if q != perfil])
+    return area if len(limpio) < 450 else ""
+
+
+def responder_inti(integrantes, instrucciones, preparar, buscar, perfil=""):
+    """Consulta a todas las IA a la vez y une sus propuestas en una sola respuesta.
+
+    Con `perfil`, si dos IA coinciden en que la consulta es de otra área, no espera ni une: devuelve el traspaso.
+    """
     web, internas, trabajos, propuestas, fallas = {}, [], {}, {}, []
     for i in integrantes:
         mensajes, fuentes = preparar(i)
@@ -534,6 +555,11 @@ def responder_inti(integrantes, instrucciones, preparar, buscar):
             continue
         propuestas[i], tiempos[i] = texto, round(segundos)
         avance.write(f":material/check: {nombre_ia(i)} respondió en {tiempos[i]} s")
+        if perfil:
+            votos = [es_de_otra(perfil, x) for x in propuestas.values()]
+            if destino := next((v for v in votos if v and votos.count(v) > 1), ""):
+                avance.update(label=f"Le corresponde a {PERFILES[destino]['nombre']}")
+                return {"rol": "assistant", "traspaso": destino, "texto": ""}
         if len(propuestas) == 1:  # se puede ir leyendo mientras llegan las demás
             espacio.markdown(f":gray[Respuesta preliminar de {nombre_ia(i)}. INTI la está comparando…]\n\n"
                              + mostrar(texto))
@@ -597,6 +623,9 @@ def pagina_chat(perfil):
     principal, companeras, buscar = opciones_chat(perfil)
 
     st.title(f":primary[{p['icono']}] {p['nombre']}", anchor=False)
+    if ficha := perfiles.ficha(perfil):
+        with st.expander(f"Objetivo, funciones y actividades de {p['nombre']}", icon=":material/badge:"):
+            st.markdown(ficha)
     escrito = st.chat_input(f"Escribe tu consulta o adjunta documentos para {p['nombre']}",
                             accept_file="multiple", file_type=FORMATOS, key=f"entrada_{perfil}")
     entrada = estado.pendiente.pop(perfil, None)
@@ -612,13 +641,7 @@ def pagina_chat(perfil):
     # Si la consulta es de otra área, pasa de inmediato, sin poner a pensar a este especialista.
     if entrada and "origen" not in entrada and "detalle" not in entrada:
         destino = perfiles.area_de(entrada["texto"], perfil)
-        repetida = len(chat) > 1 and "traspaso" in chat[-1] and chat[-2]["texto"] == entrada["texto"]
-        if destino and not repetida:
-            nota = {"rol": "assistant", "traspaso": destino, "texto": (
-                f"Esto le corresponde a **{PERFILES[destino]['nombre']}** y ya le pasé tu consulta. "
-                f"Si prefieres que responda {p['nombre']}, envíala otra vez aquí.")}
-            chat += [{"rol": "user", "texto": entrada["texto"], "traspaso": destino}, nota]
-            avisar(f"{p['nombre']} le pasó tu consulta a {PERFILES[destino]['nombre']}.")
+        if destino:
             traspasar(perfil, destino, entrada["texto"])
 
     # Espacio fijo, para que los ejemplos desaparezcan al preguntar.
