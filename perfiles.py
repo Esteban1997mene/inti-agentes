@@ -5,6 +5,9 @@ Para agregar uno nuevo, copia un bloque completo, cámbiale la clave
 (por ejemplo "sst") y ajusta los textos. La pantalla se actualiza sola.
 """
 
+import re
+import unicodedata
+
 REGLAS_COMUNES = """
 Trabajas para INTILED S.A.S. BIC, empresa de Pasto (Nariño, Colombia) dedicada a
 proyectos de ingeniería, energía renovable y alumbrado.
@@ -69,6 +72,39 @@ Tú eres {PERFILES[perfil]['nombre'].upper()}. Cumple esto:
 - Si todo te corresponde, no escribas esa línea.
 - Usa como datos los resultados que otras áreas ya entregaron; no los recalcules.
 """
+
+
+# Palabras que identifican el trabajo de cada área. Sirven para pasar la consulta sin gastar una IA.
+SENALES = {
+    "proyectos": r"cronograma|gantt|ruta critica|marco logico|\bmga\b|arbol de (?:problemas|objetivos)|cadena de valor|estudio de mercado|"
+                 r"matriz de riesgos?|riesgos? del proyecto|matriz de interesados|plan de gestion|plan de (?:trabajo|comunicaciones)|"
+                 r"\bactas?\b|informe (?:semanal|mensual|de avance|de obra|de gestion|de supervision)|formul\w+ (?:el|un|del|de) proyecto|"
+                 r"alcance del proyecto|entregables",
+    "tecnico": r"\bdisen\w+|dimension\w+|\bplanos?\b|unifilar|\bcables?\b|conductor\w*|calibre|\bbreakers?\b|interruptor\w*|\bdps\b|puesta a tierra|"
+               r"\bretie\b|\bretilap\b|ntc 2050|iso 50001|\binversor\w*|\bmodulos?\b|\bpanel\w*|bateria\w*|luminaria\w*|fotometri\w*|mantenimiento|"
+               r"ficha tecnica|memoria (?:tecnica|de calculo)|transformador\w*|tablero\w*|\bvoltaje|\btension\b|amperi\w*|caida de|cortocircuito|"
+               r"riesgos? electric\w*|electric\w+|armonicos|factor de potencia|\bfallas?\b",
+    "juridico": r"contratos?\b|contractual\w*|clausula\w*|polizas?|demanda (?:laboral|civil|judicial)|\bdemand(?:a|as|o|aron|ar|ado|ante)\b(?! de energia)|"
+                r"tutela|derecho de peticion|concepto juridico|juridic\w+|\blegal\w*|sentencia\w*|jurisprudencia|despid\w+|despedir|"
+                r"sancion\w*|incumplimiento|abogad\w+|litigi\w+|arbitraje|otrosi|prorroga",
+    "financiero": r"cotiza\w*|presupuest\w*|\baiu\b|\biva\b|\bnomina\b|liquida\w*|\bvpn\b|\btir\b|rentab\w+|flujo de caja|estados? financier\w+|"
+                  r"evaluacion financiera|financier\w+|recuper\w+ (?:de )?(?:la |lo |mi )?(?:inversion|invertid\w*|plata|dinero)|retorno de (?:la )?inversion|"
+                  r"impuesto\w*|retencion\w*|precios unitarios|cuanto (?:cuesta|vale|cobr\w+)|costo nivelado|depreciacion|cesantias|prestaciones sociales",
+}
+
+
+def area_de(texto, perfil):
+    """Área a la que pertenece la consulta, o "" si `perfil` puede responderla o hay dudas."""
+    t = "".join(c for c in unicodedata.normalize("NFD", texto.lower()) if not unicodedata.combining(c))
+    halladas = {p: {m[0] for m in re.finditer(patron, t)} for p, patron in SENALES.items()}
+    if re.search(r"riesgos? (?:de origen )?electric", t):
+        halladas["proyectos"] = {s for s in halladas["proyectos"] if "riesgo" not in s}
+    if halladas[perfil] or len(t) > 1500:
+        return ""
+    otras = sorted(((len(s), p) for p, s in halladas.items() if s), reverse=True)
+    if not otras or (len(otras) > 1 and otras[0][0] == otras[1][0]):
+        return ""
+    return otras[0][1]
 
 
 PERFILES = {
