@@ -3,6 +3,7 @@
 import hmac
 import importlib
 import os
+import re
 from types import SimpleNamespace
 
 import streamlit as st
@@ -106,7 +107,7 @@ def ias_que_exponen():
 def mostrar(texto):
     """Oculta la línea de traspaso y evita que Streamlit confunda los pesos con fórmulas."""
     texto = ia.separar_derivacion(texto, PERFILES)[0]
-    return texto.replace("$", "\\$")
+    return motor.sin_html(texto).replace("$", "\\$")
 
 
 def avisar(texto):
@@ -262,11 +263,26 @@ def pintar_proceso(m):
         st.caption(m["nota"])
 
 
+def traspasar(perfil, destino, texto):
+    """Lleva la consulta al especialista que corresponde, con lo último que se habló aquí, y abre su chat."""
+    previos = [m for m in estado.chats[perfil] if "traspaso" not in m][-2:]
+    contexto = "\n\n".join(f"{'Usuario' if m['rol'] == 'user' else 'Respuesta'}: {m['texto'][:4000]}" for m in previos if m["texto"] != texto)
+    estado.pendiente[destino] = {"texto": texto, "origen": perfil, "contexto": contexto}
+    estado.adjuntos[destino].update(estado.adjuntos[perfil])
+    st.switch_page(PAGINAS[destino])
+
+
 def pintar_mensaje(perfil, m, n, ultimo):
     es_ia = m["rol"] == "assistant"
     with st.chat_message(m["rol"], avatar=PERFILES[perfil]["icono"] if es_ia else ":material/person:"):
         st.markdown(mostrar(m["texto"]))
         if not es_ia:
+            if m.get("origen"):
+                st.caption(f"Viene de {PERFILES[m['origen']]['nombre']}")
+            return
+        if m.get("traspaso"):
+            if st.button(f"Ver la respuesta en {PERFILES[m['traspaso']]['nombre']}", key=f"ir_{perfil}_{n}", icon=":material/arrow_forward:"):
+                st.switch_page(PAGINAS[m["traspaso"]])
             return
         if m.get("diseno"):
             if m["diseno"] == estado.get("solar", {}).get("id"):
@@ -278,8 +294,7 @@ def pintar_mensaje(perfil, m, n, ultimo):
             destino = m["derivar"]
             if st.button(f"Pasar a {PERFILES[destino]['nombre']}", key=f"derivar_{perfil}_{n}", type="primary",
                          icon=PERFILES[destino]["icono"], help=m["consulta"]):
-                estado.pendiente[destino] = {"texto": m["consulta"]}
-                st.switch_page(PAGINAS[destino])
+                traspasar(perfil, destino, m["consulta"])
         for r in m.get("revisiones", []):
             pintar_revision(r)
         if m.get("internas") or m.get("web"):
@@ -364,7 +379,8 @@ def responder(perfil, entrada, principal, companeras, buscar):
         documentos, lecciones = [], []
         avisar(f"Respondí sin la base de conocimiento. {error}")
     adjuntos = list(estado.adjuntos[perfil].items())
-    if perfil in ("tecnico", "proyectos") and "solar" in estado:
+    if "solar" in estado and (perfil in ("tecnico", "proyectos") or re.search(
+            r"solar|fotovolt|kwp|sistema|diseñ", f"{entrada['texto']} {entrada.get('contexto', '')}", re.I)):
         adjuntos.append(("Diseño solar actual", estado.solar["memoria"]))
 
     chat.append({"rol": "user", **entrada})
@@ -381,8 +397,10 @@ def responder(perfil, entrada, principal, companeras, buscar):
         contexto, fuentes, _ = base.armar_contexto(
             consulta, adjuntos, documentos, int(ia.IAS[i]["contexto"] * parte))
         mensajes = ia.recortar_historial(
-            [{"rol": m["rol"], "texto": m["texto"] + ("\n\n" + m["detalle"] if "detalle" in m else "")}
-             for m in chat], ia.IAS[i]["historial"])
+            [{"rol": m["rol"], "texto": m["texto"] + ("\n\n" + m["detalle"] if "detalle" in m else "") + (
+                f"\n\n[Contexto de la conversación con {PERFILES[m['origen']]['nombre']}, solo como información]\n{m['contexto']}"
+                if m.get("contexto") else "")}
+             for m in chat if "traspaso" not in m], ia.IAS[i]["historial"])
         if contexto:
             mensajes = [{"rol": "user", "texto": "Documentos de consulta:\n\n" + contexto},
                         {"rol": "assistant", "texto": "Recibidos."}, *mensajes]
@@ -394,7 +412,7 @@ def responder(perfil, entrada, principal, companeras, buscar):
                 f"**Modo demostración.** Aquí respondería el especialista {p['nombre']}. "
                 "Conecta al menos una IA en la página Conexiones para recibir respuestas reales.")})
             return True
-        if perfil == "tecnico" and automatico.parece_pedido(
+        if perfil == "tecnico" and not perfiles.area_de(entrada["texto"], perfil) and automatico.parece_pedido(
                 entrada["texto"], "pedido" in estado, estado.get("espera_dato")):
             if diseno := disenar(entrada["texto"], principal, companeras):
                 chat.append(diseno)
@@ -420,17 +438,27 @@ def disenar(texto, principal, companeras):
     leido = "\n".join([texto] + [f"[{n}]\n{t[:12_000]}" for n, t in estado.adjuntos["tecnico"].items()])
     anterior, espera, habia = estado.get("pedido"), estado.pop("espera_dato", False), "solar" in estado
     with st.status("Leyendo los datos del diseño…") as avance:
-        datos, entendido = None, False
-        for i in candidatas:
-            try:
-                pedido = leido[:min(ia.IAS[i]["contexto"], 30_000)]
-                contexto = ("La persona responde con un dato que se le pidió para el diseño: disenar es true.\n" if espera else
-                            "Ya existe un diseño; la persona puede estar pidiendo un cambio.\n" if anterior else "")
-                datos = automatico.interpretar(pedir_texto(i, automatico.EXTRAER, f"{contexto}TEXTO:\n{pedido}"), pedido)
-                entendido = True
-                break
-            except Exception as error:
-                avance.write(f":material/close: {ia.explicar_error(error, nombre_ia(i))}")
+        # Un pedido claro se lee sin IA, en un instante. Con archivos adjuntos siempre lee la IA.
+        directa = None if estado.adjuntos["tecnico"] else automatico.lectura_directa(texto, bool(anterior), espera)
+        datos, entendido, sin_leer = directa, directa is not None, []
+        if not entendido:
+            contexto = ("La persona responde con un dato que se le pidió para el diseño: disenar es true.\n" if espera else
+                        "Ya existe un diseño; la persona puede estar pidiendo un cambio.\n" if anterior else "")
+            partes = {i: leido[:min(ia.IAS[i]["contexto"], 30_000)] for i in candidatas}
+            consultas = ia.consultar_en_paralelo(
+                {i: lambda i=i: pedir_texto(i, automatico.EXTRAER, f"{contexto}TEXTO:\n{partes[i]}") for i in candidatas}, maximo=20)
+            for i, salida, error, _ in consultas:  # vale la primera que lea bien los datos
+                try:
+                    if error:
+                        raise error
+                    datos, entendido = automatico.interpretar(salida, partes[i]), True
+                    break
+                except Exception as fallo:
+                    avance.write(f":material/close: {ia.explicar_error(fallo, nombre_ia(i))}")
+            consultas.close()
+        if not entendido and (rescate := automatico.lectura_de_emergencia(texto)):
+            datos, sin_leer = rescate
+            entendido = True
         if not entendido or datos is None:
             avance.update(label="Consulta técnica", state="complete")
             return None
@@ -453,7 +481,9 @@ def disenar(texto, principal, companeras):
         avance.update(label="Diseño listo", state="complete")
     s = estado.solar
     return {"rol": "assistant", "revisiones": [], "diseno": s["id"],
-            "texto": automatico.resumen(d, s["r"], s["x"], origen, ajuste and habia)}
+            "texto": automatico.resumen(d, s["r"], s["x"], origen, ajuste and habia) + (
+                f"\n\n**Ojo:** las IA no contestaron y no pude leer estas cifras de tu mensaje: {', '.join(sin_leer)}. No las tuve en cuenta."
+                if sin_leer else "")}
 
 
 def es_profundo():
@@ -578,6 +608,18 @@ def pagina_chat(perfil):
             entrada = {"texto": escrito.text.strip()}
         elif estado.adjuntos[perfil]:
             entrada = {"texto": "Revisa lo que adjunté: resume lo esencial y señala lo que requiere atención."}
+
+    # Si la consulta es de otra área, pasa de inmediato, sin poner a pensar a este especialista.
+    if entrada and "origen" not in entrada and "detalle" not in entrada:
+        destino = perfiles.area_de(entrada["texto"], perfil)
+        repetida = len(chat) > 1 and "traspaso" in chat[-1] and chat[-2]["texto"] == entrada["texto"]
+        if destino and not repetida:
+            nota = {"rol": "assistant", "traspaso": destino, "texto": (
+                f"Esto le corresponde a **{PERFILES[destino]['nombre']}** y ya le pasé tu consulta. "
+                f"Si prefieres que responda {p['nombre']}, envíala otra vez aquí.")}
+            chat += [{"rol": "user", "texto": entrada["texto"], "traspaso": destino}, nota]
+            avisar(f"{p['nombre']} le pasó tu consulta a {PERFILES[destino]['nombre']}.")
+            traspasar(perfil, destino, entrada["texto"])
 
     # Espacio fijo, para que los ejemplos desaparezcan al preguntar.
     bienvenida = st.empty()
