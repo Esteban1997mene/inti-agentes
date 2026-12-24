@@ -54,7 +54,7 @@ VERDE = RGBColor(0x0E, 0x6B, 0x5C)
 def _con_negritas(parrafo, texto, color=None):
     for i, trozo in enumerate(re.split(r"\*\*(.+?)\*\*", texto)):
         if trozo:
-            corrida = parrafo.add_run(trozo)
+            corrida = parrafo.add_run(trozo.replace("\u2028", "\n"))
             corrida.bold = i % 2 == 1
             if color:
                 corrida.font.color.rgb = color
@@ -80,6 +80,23 @@ def _sombrear(celda, color):
     nodo.set(qn("w:val"), "clear")
     nodo.set(qn("w:fill"), color)
     celda._tc.get_or_add_tcPr().append(nodo)
+
+
+def sin_html(texto, salto=" · "):
+    """Las IA escriben <br> para saltar de línea en las tablas. En la pantalla no funciona: se cambia por `salto`."""
+    if not re.search(r"<\s*/?\s*br", texto, re.I):
+        return texto
+    lineas = []
+    for linea in texto.split("\n"):
+        if linea.lstrip().startswith("|"):
+            linea = re.sub(r"(\|\s*)(?:<\s*/?\s*br\s*/?\s*>\s*)+", r"\1", linea, flags=re.I)
+            linea = re.sub(r"(?:\s*<\s*/?\s*br\s*/?\s*>)+(\s*\|)", r"\1", linea, flags=re.I)
+            linea = re.sub(r"(?:\s*<\s*/?\s*br\s*/?\s*>)+\s*(?:[•–-]\s+)?", salto, linea, flags=re.I)
+            linea = re.sub(r"(\|\s*)•\s*", r"\1", linea)
+        else:
+            linea = re.sub(r"\s*<\s*/?\s*br\s*/?\s*>\s*", "  \n", linea, flags=re.I)
+        lineas.append(linea)
+    return "\n".join(lineas)
 
 
 def crear_word(texto, portada=None):
@@ -116,7 +133,7 @@ def crear_word(texto, portada=None):
             _con_negritas(doc.add_paragraph(), f"**{a}:** {b}")
         doc.add_page_break()
 
-    lineas = texto.splitlines()
+    lineas = sin_html(texto, "\u2028").split("\n")
     i = 0
     while i < len(lineas):
         linea = lineas[i].strip()
