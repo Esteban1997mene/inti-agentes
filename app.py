@@ -1,13 +1,26 @@
 """INTI Agentes: especialistas con IA para Intiled."""
 
 import hmac
+import importlib
+import os
 
 import streamlit as st
 
 import conocimiento as base
 import ia
-from motor import crear_word, leer_documento
-from perfiles import PERFILES, REGLAS_COMUNES
+import motor
+import perfiles
+
+# Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
+# estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
+for modulo in (perfiles, motor, base, ia):
+    fecha = os.stat(modulo.__file__).st_mtime_ns
+    if getattr(modulo, "FECHA_CARGA", None) != fecha:
+        importlib.reload(modulo)
+        modulo.FECHA_CARGA = fecha
+
+crear_word, leer_documento = motor.crear_word, motor.leer_documento
+PERFILES, REGLAS_COMUNES = perfiles.PERFILES, perfiles.REGLAS_COMUNES
 
 st.set_page_config(page_title="INTI Agentes", page_icon=":material/wb_sunny:", layout="centered")
 
