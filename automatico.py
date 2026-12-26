@@ -76,9 +76,11 @@ def combinar(previos, datos):
     previos = dict(previos)
     sueltos = {"ubicacion": ("hsp", "t_min"), "red": ("trafo_kva", "principal", "barraje", "cal_acometida"),
                "techo_area": ("techo_largo", "techo_ancho"), "inv_kw": ("inv_vmax", "inv_mppt_min", "inv_mppt", "inv_cadenas_mppt", "inv_isc_mppt")}
-    tamano = ("potencia_kwp", "cantidad_modulos", "consumo", "cobertura")
+    # El último tamaño pedido manda. El consumo se conserva: sirve para calcular la cobertura.
+    tamano = {"potencia_kwp": ("cantidad_modulos", "cobertura"), "cantidad_modulos": ("potencia_kwp", "cobertura"),
+              "consumo": ("potencia_kwp", "cantidad_modulos"), "cobertura": ("potencia_kwp", "cantidad_modulos")}
     for clave in datos:
-        for dependiente in tamano if clave in tamano[:3] else sueltos.get(clave, ()):
+        for dependiente in tamano.get(clave) or sueltos.get(clave, ()):
             previos.pop(dependiente, None)
     return {**previos, **datos, "baterias": datos.get("baterias") or "carga_critica" in previos}
 
