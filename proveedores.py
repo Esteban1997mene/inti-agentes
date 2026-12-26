@@ -159,7 +159,7 @@ def mostrar(ctx, c, editable=True):
 def _leer_cotizacion(ctx, equipo, texto):
     """Prueba con cada IA hasta que una entregue datos que sí estén en el documento."""
     motivo = "Ninguna IA pudo leer la cotización. Escribe los datos en la tabla."
-    for i in (x for x in ia.ORDEN_DIRECTORA if x in ctx.disponibles):
+    for i in ia.activas(x for x in ia.ORDEN_DIRECTORA if x in ctx.disponibles):
         try:
             return compras.interpretar_cotizacion(ctx.generar(i, compras.EXTRAER, f"EQUIPO: {equipo}\n\nDOCUMENTO:\n{texto[:24_000]}"), texto)
         except compras.ErrorCompra as error:
