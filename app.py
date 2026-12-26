@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import streamlit as st
 
 import automatico
+import compras
 import conocimiento as base
 import entregables
 import ia
@@ -16,13 +17,14 @@ import libros
 import motor
 import normas
 import perfiles
+import proveedores
 import retie
 import solar
 import taller
 
 # Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
 # estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
-for modulo in (perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, taller):
+for modulo in (perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, compras, taller, proveedores):
     fecha = os.stat(modulo.__file__).st_mtime_ns
     if getattr(modulo, "FECHA_CARGA", None) != fecha:
         importlib.reload(modulo)
@@ -195,6 +197,13 @@ def pedir_texto(i, instrucciones, texto, buscar=False, fuentes=None):
     return "".join(ia.generar(i, CLAVES[i], modelo, instrucciones, [{"rol": "user", "texto": texto}], buscar, fuentes))
 
 
+def buscadoras():
+    """IA conectadas que pueden buscar direcciones en internet: {nombre: función(texto)}."""
+    modelos = {"gemini": MODELO_BUSQUEDA, "groq": MODELOS["groq"]}
+    return {nombre_ia(i): lambda t, i=i, m=m: ia.descubrir(i, CLAVES[i], m, compras.DESCUBRIR, t)
+            for i, m in modelos.items() if i in DISPONIBLES}
+
+
 def leer_archivo(archivo):
     """Devuelve el texto del archivo, o None si no se puede usar (y explica por qué)."""
     try:
@@ -298,6 +307,13 @@ def pintar_mensaje(perfil, m, n, ultimo):
                 taller.mostrar_solar(CTX, estado.solar)
             else:
                 st.caption("Los planos de este mensaje se reemplazaron por un diseño posterior.")
+        if m.get("compra"):
+            if m["compra"] == estado.get("compra", {}).get("id"):
+                proveedores.mostrar(CTX, estado.compra, editable=False)
+                if st.button("Comparar, ajustar y pedir cotización", key=f"compra_{perfil}_{n}", type="primary", icon=":material/request_quote:"):
+                    st.switch_page(CREAR[0])
+            else:
+                st.caption("Esta búsqueda se reemplazó por una posterior.")
         pintar_proceso(m)
         if ultimo and m.get("derivar"):
             destino = m["derivar"]
@@ -426,6 +442,11 @@ def responder(perfil, entrada, principal, companeras, buscar):
             if diseno := disenar(entrada["texto"], principal, companeras):
                 chat.append(diseno)
                 return True
+        if perfil == "compras" and compras.pide_buscar(entrada["texto"]):
+            items = compras.leer_lista(entrada["texto"])
+            proveedores.buscar(CTX, items)
+            chat.append({"rol": "assistant", "revisiones": [], "compra": estado.compra["id"], "texto": proveedores.resumen(estado.compra)})
+            return True
         if principal == INTI:
             mensaje = responder_inti(companeras, instrucciones, preparar, buscar, perfil if "origen" not in entrada else "")
         else:
@@ -806,8 +827,9 @@ def crear_pagina_chat(perfil):
 PAGINAS = {p: crear_pagina_chat(p) for p in PERFILES}
 INICIO = st.Page(pagina_inicio, title="Inicio", icon=":material/home:", default=True)
 CTX = SimpleNamespace(disponibles=DISPONIBLES, formatos=FORMATOS, generar=pedir_texto, nombre_ia=nombre_ia, mostrar=mostrar,
-                      avisar=avisar, leer_archivo=leer_archivo, conocimiento_de=conocimiento_de, guardar=guardar_en_base)
+                      avisar=avisar, buscadoras=buscadoras, leer_archivo=leer_archivo, conocimiento_de=conocimiento_de, guardar=guardar_en_base)
 CREAR = [
+    st.Page(lambda: proveedores.pagina(CTX), title="Proveedores", icon=":material/storefront:", url_path="proveedores"),
     st.Page(lambda: taller.pagina_documentos(CTX), title="Documentos", icon=":material/description:", url_path="documentos"),
     st.Page(lambda: taller.pagina_solar(CTX), title="Diseño solar", icon=":material/architecture:", url_path="diseno-solar"),
     st.Page(lambda: taller.pagina_excel(CTX), title="Excel", icon=":material/table_chart:", url_path="excel"),
@@ -820,7 +842,7 @@ AJUSTES = [
 
 pedir_acceso()
 actual = st.navigation({"": [INICIO], "Especialistas": list(PAGINAS.values()), "Crear": CREAR,
-                        "Configuración": AJUSTES})
+                        "Configuración": AJUSTES}, expanded=True)
 if aviso := estado.pop("aviso", None):
     st.toast(aviso, duration="long")
 if not DISPONIBLES:
