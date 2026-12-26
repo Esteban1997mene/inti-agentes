@@ -10,6 +10,7 @@ from datetime import date
 
 import streamlit as st
 
+import automatico
 import compras
 import conocimiento as base
 import proveedores
@@ -34,6 +35,16 @@ def pide_cotizar(texto, hay_diseno, contexto=""):
     if _equipos(texto):
         return True
     return hay_diseno and bool(re.search(r"sistema|diseno|solar|fotovolt|kwp|\bes[ea]\b|anterior|proyecto|actualiz", t))
+
+
+def partir(texto):
+    """Separa "diseña… y haz la cotización…" en (diseño, cotización). None si el mensaje no trae las dos cosas."""
+    trozos = [t.strip() for t in re.split(r"\n+|(?<=[a-záéíóú0-9)])\.\s+(?=[A-ZÁÉÍÓÚ¿])|(?:,?\s+y|,|;)\s+(?:luego |después |tambi[eé]n )?(?=(?:haz|hazme|dame|prepara|cot[ií]za\w*|elabora|genera|calcula|entrega\w*)\b[^,.;\n]*(?:cotiza|presupuest))", texto, flags=re.I) if t.strip()]
+    cotiza = [t for t in trozos if pide_cotizar(t + " del sistema", True)]
+    diseno = " ".join(t for t in trozos if t not in cotiza).strip()
+    if not cotiza or not re.search(automatico._PIDE, compras.plano(diseno)) or not automatico.parece_pedido(diseno, False):
+        return None
+    return diseno, " ".join(cotiza)
 
 
 def _equipos(texto):
