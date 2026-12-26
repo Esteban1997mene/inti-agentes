@@ -20,13 +20,14 @@ documentos y entrega una sola respuesta, con el nivel de acuerdo entre ellas.
 | `compras.py` | Busca proveedores, lee precio y existencias, compara y redacta la solicitud |
 | `proveedores.py` | Página Proveedores |
 | `cotizador.py` | Une diseño, precios de Compras y lista propia en una cotización |
+| `marca.py` | Colores, letra y estilos de Intiled |
+| `usuarios.py` | Usuarios, contraseñas y permisos |
 | `retie.py` | Cálculos, planos y matriz de los 24 puntos del RETIE, sin IA |
 | `libros.py` | Cotización, nómina y evaluación en Excel, sin IA |
 | `ia.py` | Conexión con cada IA y motor INTI, que las une |
 | `conocimiento.py` | Guarda los documentos y lecciones, y busca en ellos |
 | `motor.py` | Lee PDF, Word y Excel, y crea los archivos Word |
 | `requirements.txt` | Librerías que instala Streamlit |
-| `.streamlit/config.toml` | Colores y letra |
 
 ## Secrets
 
@@ -34,7 +35,7 @@ En Streamlit: **Manage app > ⋮ > Settings > Secrets**. Nunca los escribas en G
 Agrega solo los que uses.
 
 ```toml
-CLAVE_ACCESO = "una-clave-para-tu-equipo"   # obligatoria al conectar cualquier servicio
+CLAVE_ADMIN = "contraseña-del-administrador"   # obligatoria: entra con el usuario admin
 
 GEMINI_API_KEY = "..."
 GROQ_API_KEY = "..."
