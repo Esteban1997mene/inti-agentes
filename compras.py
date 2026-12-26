@@ -89,6 +89,10 @@ def leer_lista(texto):
 def consultas(equipo):
     """Búsquedas cortas para el buscador de una tienda, de la más precisa a la más general."""
     f, salida = familia(equipo), []
+    if f and f[0] == "cable":
+        return ["cable solar" if "solar" in plano(equipo) else "thhn", "cable"]
+    if f and f[0] == "breaker":
+        return ["breaker", "interruptor"]
     for valor, unidad in sorted(medidas(equipo), key=lambda x: x[1] != "w"):
         if unidad == "w" and valor >= 1000 and valor % 100 == 0:
             n = f"{valor / 1000:g}"
@@ -102,8 +106,59 @@ def consultas(equipo):
     return salida or [" ".join(plano(equipo).split()[:3])]
 
 
+MM2_AWG = {"14": "2.5", "12": "4", "10": "6", "8": "10", "6": "16", "4": "25", "2": "35", "1/0": "70", "2/0": "70", "3/0": "95", "4/0": "120"}
+
+
+def _cable(equipo, titulo):
+    """Mismo tipo de cable y mismo calibre (en AWG o su equivalente en mm²)."""
+    e, t = plano(equipo), plano(titulo)
+    if not re.search(r"\bcables?\b", t) or re.search(r"vehicular|ponchadora|borna|terminal|conector|dplex|duplex|encauchetado|bateria|utp|kit", t):
+        return False
+    if ("solar" in e) != bool(re.search(r"solar|fotovoltaic|\bpv\b", t)):
+        return False
+    calibre = re.search(r"(\d/0|\d+)\s*awg", e)
+    if not calibre:
+        return False
+    awg = re.search(r"(?:#|n[o°.]*\s*)?(\d/0|\b\d{1,2})\s*awg|#\s*(\d/0|\d{1,2})\b", t)
+    if awg:
+        return (awg[1] or awg[2]) == calibre[1]
+    mm = re.search(r"(?:\d\s*x\s*)?(\d+(?:[.,]\d+)?)\s*mm", t)
+    return bool(mm) and mm[1].replace(",", ".") == MM2_AWG.get(calibre[1])
+
+
+def _interruptor(equipo, titulo):
+    """Mismos polos y amperios, y de corriente alterna."""
+    e, t = plano(equipo), plano(titulo)
+    if not re.search(r"breaker|interruptor|totalizador", t) or re.search(r"\d\s*v?dc\b|\bdc\b|caja|tablero|diferencial|crepuscular|pared", t):
+        return False
+    amperios = re.search(r"(\d+)\s*a\b", e)
+    polos = 3 if "trif" in e or "3p" in e else 2
+    tres = re.search(r"trif|\b3\s*x|\b3\s*p|tripolar|tres polos", t)
+    dos = re.search(r"\b2\s*x|\b2\s*p|bipolar|bifas|dos polos", t)
+    return bool(amperios and re.search(rf"(?<!\d){amperios[1]}\s*a(?!h)", t) and (tres if polos == 3 else dos))
+
+
+# Tensiones de red que un mismo inversor suele admitir juntas.
+_REDES = ({208, 220, 230, 240}, {380, 400, 415}, {440, 460, 480})
+
+
+def _tensiones(texto):
+    """Grupos de tensión de red que menciona un texto. Ignora los voltios DC."""
+    t = re.sub(r"\d+\s*v?dc\b", " ", plano(texto))
+    vistos = {int(x) for x in re.findall(r"(?<!\d)(\d{3})(?=\s*(?:v|vac|/\s*\d{3}))", t)}
+    return {n for n, g in enumerate(_REDES) if g & vistos}
+
+
 def coincide(equipo, titulo):
     """True si el título corresponde al equipo: misma familia y mismas medidas principales."""
+    if familia(equipo) and familia(equipo)[0] == "cable":
+        return _cable(equipo, titulo)
+    if familia(equipo) and familia(equipo)[0] == "breaker":
+        return _interruptor(equipo, titulo)
+    if familia(equipo) and familia(equipo)[0] == "inversor":
+        pedida, dada = _tensiones(equipo), _tensiones(titulo)
+        if pedida and dada and not pedida & dada:
+            return False
     f, t = familia(equipo), plano(titulo)
     if f:
         if not any(re.search(rf"\b{p}(?:es|s)?\b", t) for p in f):
@@ -180,7 +235,21 @@ def _permiso(host, _memoria={}):
     return _memoria[host][1]
 
 
+_PAGINAS = {}
+
+
 def _leer(url):
+    """Lee una página pública respetando robots.txt. Recuerda lo leído 15 minutos para no repetir consultas."""
+    if url in _PAGINAS and time.time() - _PAGINAS[url][0] < 900:
+        return _PAGINAS[url][1]
+    salida = _leer_nueva(url)
+    if len(_PAGINAS) > 300:
+        _PAGINAS.clear()
+    _PAGINAS[url] = (time.time(), salida)
+    return salida
+
+
+def _leer_nueva(url):
     host = urlparse(url).hostname
     if not _permiso(host).can_fetch(AGENTE, url):
         raise PermissionError("el sitio no permite consulta automática")
@@ -230,7 +299,21 @@ def _shopify(host, consulta):
                     "Disponible" if p.get("available") else "Agotado", "Catálogo en vivo") for p in productos]
 
 
+_SIN_CATALOGO = {}
+
+
 def consultar_tienda(host, equipo):
+    """Consulta una tienda. Si hace menos de una hora no tenía catálogo, no insiste."""
+    if host in _SIN_CATALOGO and time.time() - _SIN_CATALOGO[host] < 3600:
+        raise ErrorCompra("sin catálogo público")
+    try:
+        return _consultar_tienda(host, equipo)
+    except (PermissionError, ValueError, KeyError, TypeError, requests.HTTPError):
+        _SIN_CATALOGO[host] = time.time()
+        raise
+
+
+def _consultar_tienda(host, equipo):
     """Ofertas de una tienda para un equipo. Lanza una excepción si la tienda no publica su catálogo."""
     falla = None
     for con_www in (host, "www." + host):
@@ -336,8 +419,8 @@ def _direcciones(texto):
     return [u.rstrip(").,;]>\"'*") for u in re.findall(r"https?://[^\s<>\"')\]]+", texto)]
 
 
-def buscar(items, directorio, descubridoras, avisar=lambda t: None):
-    """Busca cada equipo. descubridoras: {nombre: función(texto) -> texto con direcciones}.
+def buscar(items, directorio, descubridoras, avisar=lambda t: None, abiertos=3):
+    """Busca cada equipo. Los primeros `abiertos` se buscan también en internet abierto; los demás, solo en las tiendas. descubridoras: {nombre: función(texto) -> texto con direcciones}.
 
     Devuelve (lista de ofertas por ítem, notas). Nadie pasa de TOPE segundos en total.
     """
@@ -357,8 +440,8 @@ def buscar(items, directorio, descubridoras, avisar=lambda t: None):
         avisar(f"Consultando el catálogo de {len(directorio)} tiendas…")
         tiendas = {grupo.submit(consultar_tienda, h, it["equipo"]): (n, h) for n, it in enumerate(items) for h in directorio}
         sondeo = {grupo.submit(f, f"Equipo: {it['equipo']}. Cantidad: {it['cantidad']}. País: Colombia."): (n, nombre)
-                  for n, it in enumerate(items) for nombre, f in descubridoras.items()}
-        listas, lentas = esperar(tiendas, 22)
+                  for n, it in enumerate(items[:abiertos]) for nombre, f in descubridoras.items()}
+        listas, lentas = esperar(tiendas, 22 if len(items) < 3 else 32)
         sin_catalogo = {h for _, h in lentas}
         for (n, h), f in listas.items():
             if f.exception():
@@ -368,7 +451,7 @@ def buscar(items, directorio, descubridoras, avisar=lambda t: None):
         paginas, nuevos = {}, set()
         if sondeo:
             avisar("Buscando otros proveedores en internet…")
-            hallados, tarde = esperar(sondeo, 30)
+            hallados, tarde = esperar(sondeo, 34)
             fallas = {nombre for _, nombre in tarde}
             for (n, nombre), f in hallados.items():
                 if f.exception():
@@ -416,13 +499,15 @@ def buscar(items, directorio, descubridoras, avisar=lambda t: None):
 PESOS = {"precio": 60, "entrega": 20, "existencias": 15, "garantia": 5}
 
 
-def evaluar(ofertas, cantidad, iva=19.0, pesos=None):
+def evaluar(ofertas, cantidad, iva=19.0, pesos=None, equipo=""):
     """Ordena las ofertas por conveniencia. Cada una sale con total, puntaje, estado y pendientes."""
     pesos, salida = pesos or PESOS, []
     for o in ofertas:
         o = dict(o)
         o["pendiente"] = [n for n, falta in (("precio", not o["precio"]), ("IVA", o["iva"] == "Por confirmar"), ("envío", o["flete"] is None),
                                              ("existencias", o["existencias"] == "Por confirmar"), ("plazo", o["dias"] is None), ("garantía", o["garantia"] is None)) if falta]
+        if _tensiones(equipo) and familia(equipo)[:1] == ("inversor",) and not _tensiones(o["producto"]):
+            o["pendiente"].append("voltaje de la red")
         o["total"] = o["puntaje"] = None
         if (o["moneda"] or "COP") != "COP":
             o["estado"] = f"Cuesta {o['precio'] or '?'} {o['moneda']}: escríbelo en pesos"
