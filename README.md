@@ -17,6 +17,8 @@ documentos y entrega una sola respuesta, con el nivel de acuerdo entre ellas.
 | `normas.py` | Guía normativa; actualízala cuando cambie una norma |
 | `solar.py` | Cálculo solar y planta, sin IA |
 | `automatico.py` | Lee el pedido del chat Técnico y elige los parámetros del diseño |
+| `compras.py` | Busca proveedores, lee precio y existencias, compara y redacta la solicitud |
+| `proveedores.py` | Página Proveedores |
 | `retie.py` | Cálculos, planos y matriz de los 24 puntos del RETIE, sin IA |
 | `libros.py` | Cotización, nómina y evaluación en Excel, sin IA |
 | `ia.py` | Conexión con cada IA y motor INTI, que las une |
