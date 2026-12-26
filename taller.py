@@ -34,7 +34,7 @@ def _nombre(texto):
 def _con_respaldo(ctx, instrucciones, texto, orden=None, **opciones):
     """Pide un texto a la mejor IA disponible y, si falla, a la siguiente."""
     fallas = []
-    for i in orden or [x for x in ia.ORDEN_DIRECTORA if x in ctx.disponibles]:
+    for i in ia.activas(orden or [x for x in ia.ORDEN_DIRECTORA if x in ctx.disponibles]):
         try:
             limite = ia.IAS[i]["contexto"] + 4000
             salida = ctx.generar(i, instrucciones, texto[:limite], **opciones).strip()
@@ -122,7 +122,7 @@ def _crear(ctx, tipo, titulo, cliente, datos, adjuntos, investigar, participan):
         try:
             ficha, _ = _con_respaldo(ctx, reglas + "\n" + entregables.FICHA,
                                      f"{caso}\n\nNOTAS DE INVESTIGACIÓN:\n{notas or '(ninguna)'}\n\nDOCUMENTOS:\n{contexto}",
-                                     [i for i in ia.ORDEN_DIRECTORA if i in participan])
+                                     ia.activas(i for i in ia.ORDEN_DIRECTORA if i in participan))
         except RuntimeError as error:
             avance.update(label="No se pudo crear el documento", state="error")
             st.error(str(error))
@@ -164,7 +164,7 @@ def _crear(ctx, tipo, titulo, cliente, datos, adjuntos, investigar, participan):
             avance.update(label="Revisando la coherencia…")
             try:
                 control, _ = _con_respaldo(ctx, entregables.CONTROL, f"FICHA:\n{ficha}\n\nDOCUMENTO:\n{cuerpo}",
-                                           [i for i in ia.ORDEN_DIRECTORA if i in participan])
+                                           ia.activas(i for i in ia.ORDEN_DIRECTORA if i in participan))
             except RuntimeError:
                 control = "- No se pudo hacer la revisión automática. Léelo completo antes de usarlo."
         avance.update(label="Documento listo", state="complete", expanded=False)
