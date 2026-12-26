@@ -19,6 +19,11 @@ estado = st.session_state
 DOCUMENTO = "Directorio de proveedores"
 
 
+def tension(d):
+    """Voltaje de línea de la red del diseño: "Trifásica 440/254 V" -> "440 V"."""
+    return max(re.findall(r"\d{3}", d["red"]), key=int) + " V"
+
+
 def pesos(valor):
     return f"$ {valor:,.0f}".replace(",", ".")
 
@@ -49,7 +54,7 @@ def resumen(c):
     """Texto corto con la mejor opción de cada equipo."""
     partes = []
     for item, ofertas in zip(c["items"], c["ofertas"]):
-        evaluadas = compras.evaluar(ofertas, item["cantidad"], c["iva"])
+        evaluadas = compras.evaluar(ofertas, item["cantidad"], c["iva"], equipo=item["equipo"])
         aptas = [o for o in evaluadas if o["puntaje"] is not None]
         titulo = f"**{item['cantidad']} × {item['equipo']}**"
         if not aptas:
@@ -142,7 +147,7 @@ def mostrar(ctx, c, editable=True):
             if editable:
                 st.caption("Cambia o agrega lo que te confirme cada proveedor. El orden se recalcula solo.")
                 c["ofertas"][n] = _editar(c, n)
-            evaluadas.append(compras.evaluar(c["ofertas"][n], item["cantidad"], c["iva"]))
+            evaluadas.append(compras.evaluar(c["ofertas"][n], item["cantidad"], c["iva"], equipo=item["equipo"]))
             _ranking(evaluadas[-1])
             if not evaluadas[-1]:
                 st.info("No hay ofertas publicadas para este equipo. Prueba con una descripción más corta o agrega proveedores al directorio.")
@@ -202,11 +207,12 @@ def _pedir(c, evaluadas):
             d["telefono"] = d["telefono"] or o["telefono"]
             if n not in d["items"]:
                 d["items"].append(n)
-    mensaje = compras.solicitud(c["items"], c["ciudad"] or "Pasto", c["fecha"], c["requisitos"], firma)
+    otros = c.get("adicionales", [])  # materiales de la cotización que ninguna tienda publica
+    mensaje = compras.solicitud(c["items"] + otros, c["ciudad"] or "Pasto", c["fecha"], c["requisitos"], firma)
     asunto = f"Solicitud de cotización - INTILED S.A.S. BIC - {c['items'][0]['equipo'][:50]}"
     st.code(mensaje, language=None, wrap_lines=True)
     for proveedor, d in contactos.items():
-        propio = compras.solicitud([c["items"][n] for n in d["items"]], c["ciudad"] or "Pasto", c["fecha"], c["requisitos"], firma)
+        propio = compras.solicitud([c["items"][n] for n in d["items"]] + otros, c["ciudad"] or "Pasto", c["fecha"], c["requisitos"], firma)
         with st.container(horizontal=True, vertical_alignment="center"):
             st.markdown(f"**{proveedor}**", width="stretch")
             if re.fullmatch(r"[\w.+-]+@[\w.-]+\.\w+", d["correo"]):
@@ -243,7 +249,7 @@ def pagina(ctx):
     if (s := estado.get("solar")) and st.button("Traer los equipos de mi diseño solar", icon=":material/solar_power:"):
         r, d = s["r"], s["d"]
         fases = "trifásico" if "Trif" in d["red"] else "monofásico"
-        estado.lista_compra = f"{r['modulos']} panel solar {d['mod_wp']:g} W\n{r['inversores']} inversor on grid {fases} {d['inv_kw']:g} kW"
+        estado.lista_compra = f"{r['modulos']} panel solar {d['mod_wp']:g} W\n{r['inversores']} inversor on grid {fases} {d['inv_kw']:g} kW {tension(d)}"
         st.rerun()
     estado.setdefault("lista_compra", "")
     with st.form("buscar_proveedores", border=False):
