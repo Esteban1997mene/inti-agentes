@@ -1,10 +1,11 @@
 """INTI Agentes: especialistas con IA para Intiled."""
 
-import hmac
 import importlib
 import os
 import re
+from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 
@@ -15,6 +16,7 @@ import cotizador
 import entregables
 import ia
 import libros
+import marca
 import motor
 import normas
 import perfiles
@@ -22,10 +24,11 @@ import proveedores
 import retie
 import solar
 import taller
+import usuarios
 
 # Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
 # estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
-for modulo in (perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, compras, cotizador, taller, proveedores):
+for modulo in (marca, perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, compras, cotizador, taller, proveedores, usuarios):
     fecha = os.stat(modulo.__file__).st_mtime_ns
     if getattr(modulo, "FECHA_CARGA", None) != fecha:
         importlib.reload(modulo)
@@ -51,23 +54,7 @@ ACUERDOS = {
     "BAJO": ("red", ":material/report:", "Las IA no están de acuerdo"),
 }
 
-st.html("""<style>
-  [data-testid="stMainBlockContainer"] { max-width: 54rem; padding-top: 3.5rem; }
-  h1 { letter-spacing: -0.02em; text-wrap: balance; }
-  [class*="st-key-tarjeta_"] { background: #fff; transition: border-color .15s, box-shadow .15s; }
-  [class*="st-key-tarjeta_"]:hover { border-color: #0E6B5C; box-shadow: 0 4px 16px rgba(15,59,52,.08); }
-  [data-testid="stChatMessage"] { background: transparent; padding-inline: 0; }
-  [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) { background: #EDF3F0; padding-inline: 1rem; }
-  [class*="st-key-tarjeta_"] > [data-testid="stElementContainer"]:last-child { margin-top: auto; }
-</style>""")
-
-
-LOGO = """<svg xmlns="http://www.w3.org/2000/svg" width="190" height="36" viewBox="0 0 190 36">
-<circle cx="16" cy="18" r="6.5" fill="{sol}"/>
-<g stroke="{sol}" stroke-width="2.4" stroke-linecap="round"><path d="M16 3v4M16 29v4M1 18h4M27 18h4M5.4 7.4l2.8 2.8M23.8 25.8l2.8 2.8M5.4 28.6l2.8-2.8M23.8 10.2l2.8-2.8"/></g>
-<text x="42" y="25" font-family="Figtree, Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="{texto}">INTI Agentes</text></svg>"""
-st.logo(LOGO.format(sol="#F2B53C", texto="#FFFFFF"), size="large",
-        icon_image=LOGO.format(sol="#D9971A", texto="#16302B"))
+marca.aplicar()
 
 
 # ---------- Configuración ----------
@@ -79,7 +66,7 @@ def secreto(nombre, defecto=""):
         return defecto
 
 
-CLAVE_ACCESO = secreto("CLAVE_ACCESO")
+CLAVE_ADMIN = secreto("CLAVE_ADMIN") or secreto("CLAVE_ACCESO")
 TOKEN = secreto("GITHUB_TOKEN")
 REPO = secreto("REPO_CONOCIMIENTO").removeprefix("https://github.com/").strip("/")
 CLAVES = {i: secreto(d["secreto"]) for i, d in ia.IAS.items()}
@@ -118,22 +105,136 @@ def avisar(texto):
     estado.aviso = texto
 
 
+# ---------- Acceso ----------
+
+@st.cache_data(ttl=30, show_spinner=False)
+def _usuarios(token, repo):
+    return usuarios.leer(token, repo)[0]
+
+
+def lista_usuarios():
+    return _usuarios(TOKEN, REPO) if PERMANENTE else {}
+
+
+def yo():
+    """Quien está usando INTI. En modo demostración, sin claves ni datos, se trata como administrador."""
+    return estado.get("yo") or usuarios.sesion(usuarios.PRINCIPAL, {}, "")
+
+
+def es_admin():
+    return yo()["rol"] == "admin"
+
+
+def puede(area):
+    return yo()["areas"] is None or area in yo()["areas"]
+
+
 def pedir_acceso():
-    if not (DISPONIBLES or PERMANENTE) or estado.get("autorizado"):
+    if not (DISPONIBLES or PERMANENTE):
         return
-    if not CLAVE_ACCESO:
-        st.error("Falta CLAVE_ACCESO en los Secrets. Sin ella, cualquiera con el enlace podría "
+    if not CLAVE_ADMIN:
+        st.error("Falta CLAVE_ADMIN en los Secrets. Sin ella, cualquiera con el enlace podría "
                  "ver tus documentos y gastar tu cupo.")
         st.stop()
-    st.title("INTI Agentes")
-    with st.form("acceso"):
-        clave = st.text_input("Clave de acceso", type="password")
-        if st.form_submit_button("Entrar", type="primary"):
-            if hmac.compare_digest(clave.encode(), CLAVE_ACCESO.encode()):
-                estado.autorizado = True
-                st.rerun()
-            st.error("La clave no es correcta.")
+    if actual := estado.get("yo"):
+        try:  # si lo desactivaron o le cambiaron la contraseña, sale
+            vigente = usuarios.sesion(actual["usuario"], lista_usuarios() if actual["usuario"] != usuarios.PRINCIPAL else {}, CLAVE_ADMIN)
+        except base.ErrorConocimiento:
+            vigente = actual  # GitHub no respondió: no se interrumpe a quien ya estaba adentro
+        if vigente and vigente["sello"] == actual["sello"]:
+            estado.yo = vigente
+            if vigente["cambiar"]:
+                pantalla_cambio()
+            return
+        salir("Tu acceso cambió. Vuelve a entrar.")
+    pantalla_acceso()
+
+
+def salir(aviso=""):
+    estado.clear()
+    if aviso:
+        estado.aviso_acceso = aviso
+    st.rerun()
+
+
+def pantalla_acceso():
+    _, centro, _ = st.columns([1, 1.5, 1])
+    with centro.container(border=True, key="acceso"):
+        st.image(marca.logo(marca.AZUL), width=210)
+        st.markdown("##### Entra a tu espacio de trabajo")
+        if aviso := estado.get("aviso_acceso"):
+            st.info(aviso)
+        with st.form("acceso_form", border=False):
+            nombre = st.text_input("Usuario", autocomplete="username")
+            clave = st.text_input("Contraseña", type="password", autocomplete="current-password")
+            if st.form_submit_button("Entrar", type="primary", width="stretch"):
+                try:
+                    principal = nombre.strip().lower() == usuarios.PRINCIPAL
+                    entro = usuarios.verificar(nombre, clave, {} if principal else lista_usuarios(), CLAVE_ADMIN)
+                    estado.clear()
+                    estado.yo = entro
+                    st.rerun()
+                except usuarios.ErrorUsuario as error:
+                    st.error(str(error))
+                except base.ErrorConocimiento as error:
+                    st.error(f"No pude leer la lista de usuarios. {error}")
+        st.caption("¿Olvidaste tu contraseña? Pídele una nueva al administrador de INTI.")
     st.stop()
+
+
+def cambiar_clave(actual, nueva, repetida):
+    """Cambia la contraseña de quien está adentro."""
+    quien = estado.yo["usuario"]
+    if nueva != repetida:
+        raise usuarios.ErrorUsuario("Las dos contraseñas nuevas no son iguales.")
+    usuarios.revisar_clave(nueva)
+    if not usuarios.coincide(actual, usuarios.leer(TOKEN, REPO)[0].get(quien, {}).get("clave", "")):
+        raise usuarios.ErrorUsuario("La contraseña actual no es correcta.")
+    if nueva == actual:
+        raise usuarios.ErrorUsuario("Escribe una contraseña distinta de la actual.")
+    clave = usuarios.huella(nueva)
+    usuarios.cambiar(TOKEN, REPO, lambda u: u[quien].update(clave=clave, cambiar=False))
+    _usuarios.clear()
+    estado.yo = {**estado.yo, "sello": clave[-16:], "cambiar": False}
+
+
+def formulario_clave(clave_formulario):
+    with st.form(clave_formulario, border=False):
+        actual = st.text_input("Contraseña actual", type="password", autocomplete="current-password")
+        nueva = st.text_input("Contraseña nueva", type="password", help="Mínimo 8 caracteres.", autocomplete="new-password")
+        repetida = st.text_input("Repite la contraseña nueva", type="password", autocomplete="new-password")
+        if st.form_submit_button("Guardar contraseña", type="primary", width="stretch"):
+            try:
+                cambiar_clave(actual, nueva, repetida)
+                avisar("Contraseña guardada.")
+                st.rerun()
+            except (usuarios.ErrorUsuario, base.ErrorConocimiento) as error:
+                st.error(str(error))
+
+
+def pantalla_cambio():
+    _, centro, _ = st.columns([1, 1.5, 1])
+    with centro.container(border=True, key="acceso"):
+        st.markdown(f"##### Hola, {estado.yo['nombre']}. Elige tu contraseña")
+        st.write("La que te dieron es temporal.")
+        formulario_clave("primera_clave")
+    st.stop()
+
+
+def mi_cuenta():
+    """Al pie del menú: quién está adentro, cambio de contraseña y salida."""
+    if not estado.get("yo"):
+        return
+    with st.sidebar.container(key="cuenta"):
+        with st.popover(yo()["nombre"], icon=":material/account_circle:", width="stretch"):
+            st.caption(f"{yo()['usuario']} · {usuarios.ROLES[yo()['rol']]}")
+            if yo()["usuario"] == usuarios.PRINCIPAL:
+                st.caption("Tu contraseña se cambia en los Secrets, en CLAVE_ADMIN.")
+            else:
+                with st.expander("Cambiar contraseña"):
+                    formulario_clave("mi_clave")
+            if st.button("Salir", icon=":material/logout:", width="stretch"):
+                salir()
 
 
 # ---------- Base de conocimiento ----------
@@ -157,6 +258,7 @@ def leer_base(seccion):
 
 def guardar_en_base(seccion, tipo, nombre, texto):
     """Guarda un elemento. Un documento con el mismo nombre se reemplaza."""
+    _permiso_ensenar(seccion)
     elemento = base.nuevo(tipo, nombre, texto)
     anterior = next((e for e in leer_base(seccion)
                      if tipo == "doc" and e["tipo"] == "doc" and e["nombre"] == nombre), None)
@@ -169,7 +271,13 @@ def guardar_en_base(seccion, tipo, nombre, texto):
         estado.temporal[seccion].append(elemento)
 
 
+def _permiso_ensenar(seccion):
+    if not yo()["ensena"] or not (seccion == base.GENERAL or puede(seccion)):
+        raise base.ErrorConocimiento("Tu usuario no puede cambiar el conocimiento de INTI. Pídeselo al administrador.")
+
+
 def borrar_de_base(seccion, elemento):
+    _permiso_ensenar(seccion)
     if PERMANENTE:
         base.eliminar(TOKEN, REPO, elemento)
         _listar.clear(TOKEN, REPO, seccion)
@@ -220,27 +328,63 @@ def leer_archivo(archivo):
 
 # ---------- Página: inicio ----------
 
+def saludo():
+    hora = datetime.now(ZoneInfo("America/Bogota")).hour
+    nombre = yo()["nombre"].split()[0] if yo()["usuario"] != usuarios.PRINCIPAL else ""
+    return ("Buenos días" if 5 <= hora < 12 else "Buenas tardes" if hora < 19 and hora >= 12 else "Buenas noches") + (f", {nombre}" if nombre else "")
+
+
+def desde_inicio(texto, area=None):
+    """Lleva lo que se escribió en la portada al especialista que corresponde."""
+    area = area or ("tecnico" if cotizador.partir(texto) else perfiles.area_de(texto, ""))
+    if area and puede(area):
+        estado.pop("por_asignar", None)
+        estado.pendiente[area] = {"texto": texto}
+        st.switch_page(PAGINAS[area])
+    estado.por_asignar = {"texto": texto, "area": area}
+
+
 def pagina_inicio():
-    st.title("¿Con quién trabajamos hoy?", anchor=False)
-    st.write("Cada especialista conoce su área y consulta los documentos y lecciones que le cargues.")
-    claves = list(PERFILES)
-    for inicio in range(0, len(claves), 2):
-        for columna, clave in zip(st.columns(2, gap="medium"), claves[inicio:inicio + 2]):
-            p = PERFILES[clave]
+    areas = [a for a in PERFILES if puede(a)]
+    with st.container(key="portada"):
+        st.title(f"{saludo()}. ¿Qué vamos a resolver?", anchor=False)
+        st.write("Escríbelo como se lo dirías a un compañero. INTI se lo pasa al especialista que sabe.")
+        escrito = st.chat_input("Ejemplo: diseña un sistema solar para un colegio en Pasto con consumo de 2.500 kWh al mes", key="entrada_inicio")
+    if escrito:
+        desde_inicio(escrito.strip())
+    if p := estado.get("por_asignar"):
+        with st.container(border=True):
+            if p["area"]:
+                st.write(f"Eso le corresponde a **{PERFILES[p['area']]['nombre']}** y tu usuario no tiene acceso. Pídeselo al administrador, o elige otro especialista:")
+            else:
+                st.write("¿Quién debe responder esto?")
+            st.caption(mostrar(p["texto"]))
+            with st.container(horizontal=True):
+                for a in areas:
+                    if st.button(PERFILES[a]["nombre"], key=f"asignar_{a}", icon=PERFILES[a]["icono"]):
+                        desde_inicio(p["texto"], a)
+
+    st.write("")
+    st.subheader("Tu equipo de especialistas", anchor=False)
+    casillas = areas + (["herramientas"] if mis_herramientas() else [])
+    for inicio in range(0, len(casillas), 3):
+        for columna, clave in zip(st.columns(3, gap="small"), casillas[inicio:inicio + 3]):
             with columna.container(border=True, height="stretch", key=f"tarjeta_{clave}"):
-                st.subheader(f":primary[{p['icono']}] {p['nombre']}", anchor=False)
+                if clave == "herramientas":
+                    st.markdown("#### Crear directamente")
+                    for pagina in mis_herramientas():
+                        st.page_link(pagina)
+                    continue
+                p = PERFILES[clave]
+                st.markdown(f"#### :primary[{p['icono']}] {p['nombre']}")
                 st.write(p["descripcion"])
                 try:
-                    st.caption(contar(leer_base(clave)))
+                    if elementos := leer_base(clave):
+                        st.caption(f"Aprendió de {contar(elementos)}")
                 except base.ErrorConocimiento:
                     st.caption("Base de conocimiento sin conexión")
-                texto = "Continuar conversación" if estado.chats[clave] else "Consultar"
-                if st.button(texto, key=f"abrir_{clave}", width="stretch"):
+                if st.button("Continuar" if estado.chats[clave] else "Consultar", key=f"abrir_{clave}", width="stretch"):
                     st.switch_page(PAGINAS[clave])
-    st.subheader("¿Necesitas un entregable?", anchor=False)
-    with st.container(horizontal=True):
-        for pagina in CREAR:
-            st.page_link(pagina)
 
 
 # ---------- Página: conversación ----------
@@ -279,6 +423,11 @@ def pintar_proceso(m):
 def traspasar(perfil, destino, texto, consulta="", luego=""):
     """Lleva la consulta al especialista que corresponde, con lo último que se habló aquí, y abre su chat."""
     chat, nombre = estado.chats[perfil], PERFILES[destino]["nombre"]
+    if not puede(destino):
+        if texto:
+            chat += [{"rol": "user", "texto": texto, "traspaso": destino},
+                     {"rol": "assistant", "traspaso": destino, "texto": f"Esto le corresponde a **{nombre}** y tu usuario no tiene acceso. Pídeselo al administrador de INTI."}]
+        st.rerun()
     previos = [m for m in chat if "traspaso" not in m][-2:]
     contexto = "\n\n".join(f"{'Usuario' if m['rol'] == 'user' else 'Respuesta'}: {m['texto'][:4000]}" for m in previos if m["texto"] != texto)
     if not consulta:  # el traspaso automático deja constancia; con el botón ya se ve la respuesta
@@ -303,7 +452,7 @@ def pintar_mensaje(perfil, m, n, ultimo):
                 st.caption(f"Viene de {PERFILES[m['origen']]['nombre']}")
             return
         if m.get("traspaso"):
-            if st.button(f"Ver la respuesta en {PERFILES[m['traspaso']]['nombre']}", key=f"ir_{perfil}_{n}", icon=":material/arrow_forward:"):
+            if puede(m["traspaso"]) and st.button(f"Ver la respuesta en {PERFILES[m['traspaso']]['nombre']}", key=f"ir_{perfil}_{n}", icon=":material/arrow_forward:"):
                 st.switch_page(PAGINAS[m["traspaso"]])
             return
         if m.get("diseno"):
@@ -315,7 +464,7 @@ def pintar_mensaje(perfil, m, n, ultimo):
             with st.container(horizontal=True):
                 if st.button("Completar y descargar", key=f"cot_{perfil}_{n}", type="primary", icon=":material/table_view:"):
                     st.switch_page(next(x for x in CREAR if x.url_path == "excel"))
-                if st.button("Ver ofertas y pedir lo que falta", key=f"cotc_{perfil}_{n}", icon=":material/storefront:"):
+                if puede("compras") and st.button("Ver ofertas y pedir lo que falta", key=f"cotc_{perfil}_{n}", icon=":material/storefront:"):
                     st.switch_page(CREAR[0])
         if m.get("compra"):
             if m["compra"] == estado.get("compra", {}).get("id"):
@@ -325,7 +474,7 @@ def pintar_mensaje(perfil, m, n, ultimo):
             else:
                 st.caption("Esta búsqueda se reemplazó por una posterior.")
         pintar_proceso(m)
-        if ultimo and m.get("derivar"):
+        if ultimo and m.get("derivar") and puede(m["derivar"]):
             destino = m["derivar"]
             if st.button(f"Pasar a {PERFILES[destino]['nombre']}", key=f"derivar_{perfil}_{n}", type="primary",
                          icon=PERFILES[destino]["icono"], help=m["consulta"]):
@@ -341,18 +490,19 @@ def pintar_mensaje(perfil, m, n, ultimo):
         with st.container(horizontal=True, vertical_alignment="center"):
             st.download_button("Word", crear_word(ia.separar_derivacion(m["texto"], PERFILES)[0]), f"{perfil}_{n}.docx",
                                key=f"word_{perfil}_{n}", icon=":material/download:")
-            with st.popover("Enseñar", icon=":material/school:"):
-                with st.form(f"ensenar_{perfil}_{n}", border=False, clear_on_submit=True):
-                    leccion = st.text_area(
-                        "¿Qué debe hacer distinto la próxima vez?",
-                        placeholder="Ejemplo: en nuestros informes el avance siempre va en porcentaje y en valor.")
-                    if st.form_submit_button("Guardar lección", type="primary") and leccion.strip():
-                        try:
-                            guardar_en_base(perfil, "lec", leccion.strip()[:60], leccion.strip())
-                            avisar("Lección guardada. Se aplicará desde la próxima respuesta.")
-                            st.rerun()
-                        except base.ErrorConocimiento as error:
-                            st.error(str(error))
+            if yo()["ensena"]:
+                with st.popover("Enseñar", icon=":material/school:"):
+                    with st.form(f"ensenar_{perfil}_{n}", border=False, clear_on_submit=True):
+                        leccion = st.text_area(
+                            "¿Qué debe hacer distinto la próxima vez?",
+                            placeholder="Ejemplo: en nuestros informes el avance siempre va en porcentaje y en valor.")
+                        if st.form_submit_button("Guardar lección", type="primary") and leccion.strip():
+                            try:
+                                guardar_en_base(perfil, "lec", leccion.strip()[:60], leccion.strip())
+                                avisar("Lección guardada. Se aplicará desde la próxima respuesta.")
+                                st.rerun()
+                            except base.ErrorConocimiento as error:
+                                st.error(str(error))
             con_problemas = [r for r in m.get("revisiones", []) if r["veredicto"] != "CONFIRMADA" and r["texto"]]
             if ultimo and con_problemas and st.button("Corregir", key=f"corregir_{perfil}_{n}",
                                                       icon=":material/auto_fix_high:", type="primary"):
@@ -720,10 +870,13 @@ def pagina_chat(perfil):
     p, chat = PERFILES[perfil], estado.chats[perfil]
     principal, companeras, buscar = opciones_chat(perfil)
 
-    st.title(f":primary[{p['icono']}] {p['nombre']}", anchor=False)
-    if ficha := perfiles.ficha(perfil):
-        with st.expander(f"Objetivo, funciones y actividades de {p['nombre']}", icon=":material/badge:"):
-            st.markdown(ficha)
+    with st.container(key="encabezado", horizontal=True, vertical_alignment="center"):
+        with st.container(width="stretch", gap="small"):
+            st.title(f":orange[{p['icono']}] {p['nombre']}", anchor=False)
+            st.markdown(f":gray[{p['descripcion']}]")
+        if ficha := perfiles.ficha(perfil):
+            with st.popover("Qué hace", icon=":material/badge:", help=f"Objetivo, funciones y actividades de {p['nombre']}"):
+                st.markdown(ficha)
     escrito = st.chat_input(f"Escribe tu consulta o adjunta documentos para {p['nombre']}",
                             accept_file="multiple", file_type=FORMATOS, key=f"entrada_{perfil}")
     entrada = estado.pendiente.pop(perfil, None)
@@ -750,13 +903,12 @@ def pagina_chat(perfil):
     bienvenida = st.empty()
     if not chat and not entrada:
         with bienvenida.container():
-            st.write(p["descripcion"])
-            st.caption("Las respuestas son borradores. Revísalas antes de firmarlas, enviarlas o comprometer dinero.")
-            st.write("")
+            st.markdown("##### Prueba con una de estas")
             for i, ejemplo in enumerate(p["ejemplos"]):
                 if st.button(ejemplo, key=f"ejemplo_{perfil}_{i}", icon=":material/arrow_forward:", width="stretch"):
                     estado.pendiente[perfil] = {"texto": ejemplo}
                     st.rerun()
+            st.caption("Las respuestas son borradores. Revísalas antes de firmarlas, enviarlas o comprometer dinero.")
     for n, m in enumerate(chat):
         pintar_mensaje(perfil, m, n, n == len(chat) - 1 and not entrada)
     if entrada and responder(perfil, entrada, principal, companeras, buscar):
@@ -776,7 +928,7 @@ def pagina_conocimiento():
                    "mejorar sus productos. No cargues contratos, datos personales ni información confidencial.",
                    icon=":material/lock_open:")
 
-    seccion = st.segmented_control("¿Quién lo usará?", list(SECCIONES), format_func=SECCIONES.get,
+    seccion = st.segmented_control("¿Quién lo usará?", [x for x in SECCIONES if x == base.GENERAL or puede(x)], format_func=SECCIONES.get,
                                    default=base.GENERAL, required=True, key="seccion")
     try:
         elementos = leer_base(seccion)
@@ -856,6 +1008,15 @@ def lista_elementos(seccion, elementos, vacio):
 
 # ---------- Página: conexiones ----------
 
+def pasos_guardado():
+    st.markdown(
+        "1. Crea un repositorio **privado** llamado `inti-conocimiento` en https://github.com/new. Marca **Private** y **Add a README file**.\n"
+        "2. Genera un token en https://github.com/settings/personal-access-tokens/new.\n"
+        "3. En **Repository access** elige **Only select repositories** y marca solo `inti-conocimiento`. En **Permissions** dale a **Contents** el permiso **Read and write**.\n"
+        "4. Copia el token y agrega estas dos líneas en los Secrets de Streamlit:")
+    st.code('GITHUB_TOKEN = "pega-aquí-el-token"\nREPO_CONOCIMIENTO = "tu-usuario/inti-conocimiento"', language="toml")
+
+
 def pagina_conexiones():
     st.title("Conexiones", anchor=False)
     st.write("INTI consulta a la vez todas las IA que conectes aquí y une sus respuestas en una sola. "
@@ -884,19 +1045,114 @@ def pagina_conexiones():
         except base.ErrorConocimiento as error:
             st.error(str(error))
     else:
-        st.markdown(
-            "1. En GitHub, crea un repositorio **privado** llamado `inti-conocimiento`.\n"
-            "2. Ve a **Settings > Developer settings > Personal access tokens > Fine-grained tokens** y genera uno.\n"
-            "3. Dale acceso solo a ese repositorio, con permiso **Contents: Read and write**.\n"
-            "4. Copia el token en los Secrets.")
+        pasos_guardado()
     st.subheader("Dónde van las claves", anchor=False)
     st.write("En Streamlit, abre **Manage app > ⋮ > Settings > Secrets**. Agrega solo las que uses y nunca las subas a GitHub.")
-    st.code('CLAVE_ACCESO = "una-clave-para-tu-equipo"\n'
+    st.code('CLAVE_ADMIN = "contraseña-del-administrador"\n'
             'GEMINI_API_KEY = "..."\nGROQ_API_KEY = "..."\n'
             'DEEPSEEK_API_KEY = "..."\nZAI_API_KEY = "..."\n'
             'MISTRAL_API_KEY = "..."\nOPENROUTER_API_KEY = "..."\n'
             'OPENAI_API_KEY = "..."\nANTHROPIC_API_KEY = "..."\n'
             'GITHUB_TOKEN = "..."\nREPO_CONOCIMIENTO = "tu-usuario/inti-conocimiento"', language="toml")
+
+
+# ---------- Página: usuarios ----------
+
+def _guardar_usuarios(accion, aviso):
+    """Aplica un cambio en la lista. Solo un administrador llega aquí, y se vuelve a comprobar."""
+    if not es_admin():
+        raise usuarios.ErrorUsuario("Solo un administrador puede cambiar los usuarios.")
+    usuarios.cambiar(TOKEN, REPO, accion)
+    _usuarios.clear()
+    avisar(aviso)
+
+
+@st.dialog("Usuario", width="medium")
+def ficha_usuario(quien=None):
+    d = lista_usuarios().get(quien, {}) if quien else {}
+    nombre = st.text_input("Nombre", d.get("nombre", ""), placeholder="Juan Pérez")
+    usuario = st.text_input("Usuario para entrar", quien or "", disabled=bool(quien), placeholder="juan.perez")
+    rol = st.segmented_control("Rol", list(usuarios.ROLES), format_func=usuarios.ROLES.get, default=d.get("rol", "usuario"), required=True, disabled=quien == yo()["usuario"])
+    areas, ensena = list(PERFILES), True
+    if rol == "admin":
+        st.caption("Usa todos los especialistas y puede administrar usuarios, conocimiento y conexiones.")
+    else:
+        areas = st.pills("Especialistas que puede usar", list(PERFILES), selection_mode="multi", format_func=lambda a: PERFILES[a]["nombre"], default=d.get("areas", list(PERFILES)))
+        ensena = st.checkbox("Puede cargar documentos y lecciones", d.get("ensena", False), help="Lo que cargue cambia las respuestas para todos los que usan ese especialista.")
+    activo = st.toggle("Puede entrar", d.get("activo", True), disabled=quien == yo()["usuario"]) if quien else True
+    nueva = st.checkbox("Darle una contraseña nueva") if quien else True
+    if st.button("Guardar cambios" if quien else "Crear usuario", type="primary"):
+        try:
+            usuario, datos = usuarios.preparar(usuario, nombre, rol, areas, ensena, list(PERFILES))
+            temporal = usuarios.clave_temporal() if nueva else ""
+
+            def aplicar(lista):
+                if not quien and usuario in lista:
+                    raise usuarios.ErrorUsuario(f"El usuario {usuario} ya existe.")
+                if quien and quien not in lista:
+                    raise usuarios.ErrorUsuario("Otra persona eliminó este usuario.")
+                lista[usuario] = {**lista.get(usuario, {}), **datos, "activo": activo}
+                if temporal:
+                    lista[usuario].update(clave=usuarios.huella(temporal), cambiar=True)
+
+            _guardar_usuarios(aplicar, f"Guardé los datos de {datos['nombre']}.")
+            if temporal:
+                estado.clave_nueva = {"nombre": datos["nombre"], "usuario": usuario, "clave": temporal}
+            st.rerun()
+        except (usuarios.ErrorUsuario, base.ErrorConocimiento) as error:
+            st.error(str(error))
+
+
+@st.dialog("Eliminar usuario")
+def borrar_usuario(quien, nombre):
+    st.write(f"**{nombre}** no podrá volver a entrar. Si es por un tiempo, mejor edítalo y apaga **Puede entrar**.")
+    if st.button("Eliminar", type="primary"):
+        try:
+            _guardar_usuarios(lambda lista: lista.pop(quien, None), f"Eliminé a {nombre}.")
+            st.rerun()
+        except (usuarios.ErrorUsuario, base.ErrorConocimiento) as error:
+            st.error(str(error))
+
+
+def pagina_usuarios():
+    if not es_admin():
+        st.stop()
+    st.title("Usuarios", anchor=False)
+    st.write("Decide quién entra a INTI y qué especialistas puede usar.")
+    if not secreto("CLAVE_ADMIN"):
+        st.warning("El administrador principal todavía entra con la clave de acceso anterior. Si tu equipo la conoce, cualquiera puede entrar como administrador: "
+                   "agrega en los Secrets una contraseña nueva en `CLAVE_ADMIN`.", icon=":material/warning:")
+    if not PERMANENTE:
+        st.info("Para crear usuarios, INTI necesita dónde guardarlos: un repositorio privado tuyo en GitHub. Si no, se borrarían cada vez que la app se reinicia.", icon=":material/info:")
+        pasos_guardado()
+        return
+    try:
+        lista = lista_usuarios()
+    except base.ErrorConocimiento as error:
+        st.error(str(error))
+        return
+    if c := estado.get("clave_nueva"):
+        with st.container(border=True):
+            st.markdown(f"**Entrégale estos datos a {c['nombre']}.** La contraseña se muestra una sola vez y deberá cambiarla al entrar.")
+            st.code(f"Usuario: {c['usuario']}\nContraseña temporal: {c['clave']}", language=None)
+            if st.button("Ya los copié"):
+                del estado.clave_nueva
+                st.rerun()
+    if st.button("Agregar usuario", type="primary", icon=":material/person_add:"):
+        ficha_usuario()
+    with st.container(border=True):
+        st.markdown(f"**Administrador principal** · :orange[Administrador]  \n:small[:gray[{usuarios.PRINCIPAL} · su contraseña está en los Secrets]]")
+    for quien, d in sorted(lista.items(), key=lambda x: x[1]["nombre"].lower()):
+        with st.container(border=True, horizontal=True, vertical_alignment="center"):
+            situacion = "" if d.get("activo", True) else " · :red[Sin acceso]"
+            alcance = "Todos los especialistas" if d["rol"] == "admin" else ", ".join(PERFILES[a]["nombre"] for a in d["areas"] if a in PERFILES)
+            st.markdown(f"**{d['nombre']}** · {':orange[Administrador]' if d['rol'] == 'admin' else 'Usuario'}{situacion}  \n:small[:gray[{quien} · {alcance}]]", width="stretch")
+            if st.button("Editar", key=f"editar_{quien}", icon=":material/edit:"):
+                ficha_usuario(quien)
+            if quien != yo()["usuario"] and st.button("", key=f"borrar_{quien}", icon=":material/delete:", help="Eliminar"):
+                borrar_usuario(quien, d["nombre"])
+    if not lista:
+        st.caption("Todavía no has agregado a nadie.")
 
 
 # ---------- Navegación ----------
@@ -909,7 +1165,7 @@ def crear_pagina_chat(perfil):
 PAGINAS = {p: crear_pagina_chat(p) for p in PERFILES}
 INICIO = st.Page(pagina_inicio, title="Inicio", icon=":material/home:", default=True)
 CTX = SimpleNamespace(disponibles=DISPONIBLES, formatos=FORMATOS, generar=pedir_texto, nombre_ia=nombre_ia, mostrar=mostrar,
-                      avisar=avisar, buscadoras=buscadoras, leer_archivo=leer_archivo, conocimiento_de=conocimiento_de, guardar=guardar_en_base)
+                      avisar=avisar, buscadoras=buscadoras, leer_archivo=leer_archivo, conocimiento_de=conocimiento_de, guardar=guardar_en_base, puede=puede)
 CREAR = [
     st.Page(lambda: proveedores.pagina(CTX), title="Proveedores", icon=":material/storefront:", url_path="proveedores"),
     st.Page(lambda: taller.pagina_documentos(CTX), title="Documentos", icon=":material/description:", url_path="documentos"),
@@ -920,13 +1176,26 @@ CREAR = [
 AJUSTES = [
     st.Page(pagina_conocimiento, title="Conocimiento", icon=":material/library_books:", url_path="conocimiento"),
     st.Page(pagina_conexiones, title="Conexiones", icon=":material/hub:", url_path="conexiones"),
+    st.Page(pagina_usuarios, title="Usuarios", icon=":material/group:", url_path="usuarios"),
 ]
+# Especialista que da derecho a cada herramienta. Documentos filtra adentro.
+REQUIERE = {"proveedores": {"compras"}, "diseno-solar": {"tecnico"}, "excel": {"financiero"}, "fichas": {"tecnico", "compras"},
+            "documentos": {d["perfil"] for d in entregables.DOCUMENTOS.values()}}
+
+
+def mis_herramientas():
+    return [x for x in CREAR if any(map(puede, REQUIERE[x.url_path]))]
+
 
 pedir_acceso()
-actual = st.navigation({"": [INICIO], "Especialistas": list(PAGINAS.values()), "Crear": CREAR,
-                        "Configuración": AJUSTES}, expanded=True)
+marca.poner_logo()
+# Solo se registran las páginas permitidas: las demás no existen para este usuario, ni escribiendo la dirección.
+menu = {"": [INICIO], "Especialistas": [x for p, x in PAGINAS.items() if puede(p)], "Crear": mis_herramientas(),
+        "Configuración": AJUSTES if es_admin() else AJUSTES[:1] if yo()["ensena"] else []}
+actual = st.navigation({k: v for k, v in menu.items() if v}, expanded=True)
 if aviso := estado.pop("aviso", None):
     st.toast(aviso, duration="long")
 if not DISPONIBLES:
     st.sidebar.caption("Modo demostración: todavía no hay ninguna IA conectada.")
 actual.run()
+mi_cuenta()
