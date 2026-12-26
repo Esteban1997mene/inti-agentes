@@ -39,6 +39,8 @@ GEMINI_API_KEY = "..."
 GROQ_API_KEY = "..."
 MISTRAL_API_KEY = "..."
 OPENROUTER_API_KEY = "..."
+DEEPSEEK_API_KEY = "..."      # de pago por uso; guarda los datos en China
+ZAI_API_KEY = "..."           # GLM, tiene modelos gratuitos
 OPENAI_API_KEY = "..."        # de pago por uso
 ANTHROPIC_API_KEY = "..."     # de pago por uso
 
@@ -50,6 +52,7 @@ Opcionales:
 - `IA_CON_PLAN_PAGO = "gemini, mistral"` quita el aviso de confidencialidad de las IA cuya
   cuenta sea de pago y no use tus datos para entrenar.
 - `MODELO`, `MODELO_BUSQUEDA`, `MODELO_GROQ`, `MODELO_MISTRAL`, `MODELO_OPENROUTER`,
+  `MODELO_DEEPSEEK`, `MODELO_ZAI`,
   `MODELO_OPENAI` y `MODELO_CLAUDE` cambian el modelo de cada IA.
 
 ## Límites
