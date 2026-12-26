@@ -121,6 +121,32 @@ def cotizacion(datos, items):
     return _bytes(libro)
 
 
+# ---------- Comparativo de compras ----------
+
+def comparativo(items, resultados, iva):
+    """Una hoja por equipo. resultados: listas ya evaluadas por compras.evaluar. El total se calcula en Excel."""
+    libro = Workbook()
+    for n, (item, ofertas) in enumerate(zip(items, resultados), 1):
+        h = _hoja(libro, f"Equipo {n}", [6, 26, 46, 16, 18, 16, 10, 11, 20, 11, 34, 28, 18, 46], n == 1)
+        _titulo(h, _limpio(item["equipo"]), f"Comparativo de proveedores · INTILED S.A.S. BIC · {date.today().isoformat()}")
+        for fila, (a, v, f) in enumerate((("Cantidad", item["cantidad"], "#,##0"), ("Tarifa de IVA", iva / 100, PORC)), 4):
+            h.cell(fila, 1, a).font = Font(bold=True)
+            _celda(h, f"D{fila}", v, f, True)
+        _encabezado(h, 7, ["Orden", "Proveedor", "Producto", "Valor unitario", "IVA", "Envío", "Días", "Garantía", "Costo total", "Puntaje",
+                           "Estado", "Correo", "Teléfono", "Página"])
+        for i, o in enumerate(ofertas):
+            f = 8 + i
+            pesos = (o["moneda"] or "COP") == "COP"
+            valores = [i + 1, _limpio(o["proveedor"]), _limpio(o["producto"]), o["precio"], o["iva"], o["flete"], o["dias"], o["garantia"],
+                       f'=IF(D{f}="","",D{f}*$D$4*IF(E{f}="Más IVA",1+$D$5,1)+F{f})' if pesos else "", o["puntaje"],
+                       f"{o['estado']}. Existencias: {o['existencias']}", _limpio(o["correo"]), _limpio(o["whatsapp"] or o["telefono"]), _limpio(o["url"])]
+            for col, v in zip("ABCDEFGHIJKLMN", valores):
+                _celda(h, f"{col}{f}", v, PESOS if col in "DFI" and pesos else '#,##0.00' if col == "D" else None, col in "DEFGH")
+        h.cell(9 + len(ofertas), 1, "Las celdas amarillas se pueden cambiar. El puntaje es el que calculó INTI y no cambia en Excel.").font = Font(italic=True, size=9)
+        h.freeze_panes = "D8"
+    return _bytes(libro)
+
+
 # ---------- Nómina ----------
 
 def nomina(anio, periodo, empleados, exonerada, tope_exoneracion, dominical):
