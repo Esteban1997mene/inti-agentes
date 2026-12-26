@@ -11,6 +11,7 @@ import streamlit as st
 import automatico
 import compras
 import conocimiento as base
+import cotizador
 import entregables
 import ia
 import libros
@@ -24,7 +25,7 @@ import taller
 
 # Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
 # estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
-for modulo in (perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, compras, taller, proveedores):
+for modulo in (perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, compras, cotizador, taller, proveedores):
     fecha = os.stat(modulo.__file__).st_mtime_ns
     if getattr(modulo, "FECHA_CARGA", None) != fecha:
         importlib.reload(modulo)
@@ -310,6 +311,12 @@ def pintar_mensaje(perfil, m, n, ultimo):
                 taller.mostrar_solar(CTX, estado.solar)
             else:
                 st.caption("Los planos de este mensaje se reemplazaron por un diseño posterior.")
+        if m.get("cotizacion") and m["cotizacion"] == estado.get("cotizacion", {}).get("id"):
+            with st.container(horizontal=True):
+                if st.button("Completar y descargar", key=f"cot_{perfil}_{n}", type="primary", icon=":material/table_view:"):
+                    st.switch_page(next(x for x in CREAR if x.url_path == "excel"))
+                if st.button("Ver ofertas y pedir lo que falta", key=f"cotc_{perfil}_{n}", icon=":material/storefront:"):
+                    st.switch_page(CREAR[0])
         if m.get("compra"):
             if m["compra"] == estado.get("compra", {}).get("id"):
                 proveedores.mostrar(CTX, estado.compra, editable=False)
@@ -458,6 +465,9 @@ def responder(perfil, entrada, principal, companeras, buscar):
             items = compras.leer_lista(entrada["texto"])
             proveedores.buscar(CTX, items)
             chat.append({"rol": "assistant", "revisiones": [], "compra": estado.compra["id"], "texto": proveedores.resumen(estado.compra)})
+            return True
+        if perfil == "financiero" and cotizador.pide_cotizar(entrada["texto"], "solar" in estado, entrada.get("contexto", "")):
+            chat.append(cotizador.cotizar(CTX, entrada["texto"]))
             return True
         if principal == INTI:
             mensaje = responder_inti(companeras, instrucciones, preparar, buscar, perfil if "origen" not in entrada else "")
