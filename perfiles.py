@@ -152,7 +152,7 @@ SENALES = {
                r"riesgos? electric\w*|electric\w+|armonicos|factor de potencia|\bfallas?\b",
     "juridico": r"contratos?\b|contractual\w*|clausula\w*|polizas?|demanda (?:laboral|civil|judicial)|\bdemand(?:a|as|o|aron|ar|ado|ante)\b(?! de energia)|"
                 r"tutela|derecho de peticion|concepto juridico|juridic\w+|\blegal\w*|sentencia\w*|jurisprudencia|despid\w+|despedir|"
-                r"sancion\w*|incumpl\w+|abogad\w+|litigi\w+|arbitraje|otrosi|prorroga",
+                r"sancion\w*|incumpl\w+|\breclam\w+|\bdefiend\w+|\bdefender\w*|\bdefensa\b|contraparte|conciliacion|indemniza\w*|perjuicios|habeas data|abogad\w+|litigi\w+|arbitraje|otrosi|prorroga",
     "compras": r"proveedor\w*|\bcompra(?:r|s|mos)?\b|orden(?:es)? de compra|existencias|\bstock\b|inventario|despacho|mejor postor|"
                r"cotizaciones (?:recibidas|adjuntas)|donde (?:venden|consigo|conseguimos|compro)|quien vende",
     "financiero": r"cotiza\w*|presupuest\w*|\baiu\b|\biva\b|\bnomina\b|liquida\w*|\bvpn\b|\btir\b|rentab\w+|flujo de caja|estados? financier\w+|"
@@ -185,7 +185,7 @@ def area_de(texto, perfil):
     if len(t) > 1500 or re.search(r"\b(?:respond\w*|contest\w*|hazlo) (?:tu|aqui)\b", t):
         return ""
     t = re.sub(r"(?:matriz de )?riesgos? (?:de origen )?electric\w*", "instalacion electrica", t)
-    if perfil == "juridico" and re.search(r"\bdemand(?!a de energia)|tutela|sentencia|despid|sancion|requerimiento", t):
+    if perfil == "juridico" and re.search(r"\bdemand(?!a de energia)|tutela|sentencia|despid|sancion|requerimiento|\breclam|\bdefiend|\bdefender|\bdefensa\b|contraparte|conciliacion|indemniza|perjuicios", t):
         return ""  # un proceso en curso tiene términos: no sale de Jurídico
     t = re.sub(r"\bdisen\w+ (?:del?|el|un|de un) (?=cronograma|plan de|contrato|presupuesto)", "", t)
     if orden := re.search(_ORDEN, t):
@@ -194,6 +194,9 @@ def area_de(texto, perfil):
             return "" if primeros[0][1] == perfil else primeros[0][1]
     if perfil != "compras" and re.search(r"proveedor|\bcomprar\b|en stock|mejor postor|orden de compra", t) and not re.search(r"contrato|clausula|demand", t):
         return "compras"
+    # Defenderse de un reclamo es trabajo jurídico, aunque hable de actas, pagos u obras.
+    if perfil != "juridico" and re.search(r"\b(?:defiend\w*|nos (?:reclam|demand|sancion|cobr)\w+|me (?:demand|sancion)\w+)\b", t):
+        return "juridico"
     halladas = {p: {m[0] for m in re.finditer(patron, t)} for p, patron in SENALES.items()}
     if halladas[perfil]:
         return ""
