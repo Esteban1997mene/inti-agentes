@@ -100,10 +100,10 @@ def nombre_ia(i):
 
 
 def ias_que_exponen():
-    """IA conectadas que, en su plan gratuito, podrían usar lo que se les envía."""
+    """IA conectadas que podrían usar lo que se les envía. "siempre": también en su plan de pago."""
     pagadas = {"gemini"} if secreto("GEMINI_PLAN").lower() == "pago" else set()
     pagadas |= {i.strip().lower() for i in secreto("IA_CON_PLAN_PAGO").split(",")}
-    return [i for i in DISPONIBLES if ia.IAS[i].get("expone_datos") and i not in pagadas]
+    return [i for i in DISPONIBLES if (e := ia.IAS[i].get("expone_datos")) and (e == "siempre" or i not in pagadas)]
 
 
 def mostrar(texto):
@@ -262,6 +262,9 @@ def pintar_proceso(m):
                 st.markdown(mostrar(m["diferencias"]))
         else:
             st.markdown(f":{color}[{icono} {titulo}]")
+    if m.get("objeciones"):
+        with st.expander(":material/swords: Objeciones que INTI revisó antes de responder"):
+            st.markdown(mostrar(m["objeciones"]))
     if m.get("propuestas"):
         with st.expander(f":material/hub: Qué propuso cada IA ({len(m['propuestas'])})"):
             for pestana, (i, texto) in zip(st.tabs(
@@ -372,6 +375,15 @@ def opciones_chat(perfil):
                                       format_func=nombre_ia, default=DISPONIBLES, key="integrantes") or DISPONIBLES
                 if len(DISPONIBLES) == 1:
                     st.caption("INTI necesita al menos dos IA para comparar. Agrégalas en Conexiones.")
+                reservadas = [i for i in companeras if i not in ias_que_exponen()]
+                if len(reservadas) < len(companeras) and st.toggle(
+                        "Consulta confidencial", key="confidencial",
+                        help="Deja por fuera a las IA que podrían guardar o usar lo que envías para entrenar sus modelos."):
+                    if reservadas:
+                        companeras = reservadas
+                        st.caption(f"Solo responden: {', '.join(map(nombre_ia, reservadas))}.")
+                    else:
+                        st.warning("Ninguna de las IA elegidas sirve para datos confidenciales. Agrega Claude, ChatGPT o Groq.")
             elif len(DISPONIBLES) > 1:
                 otras = [i for i in DISPONIBLES if i != principal]
                 companeras = st.pills("Verifican la respuesta", otras, selection_mode="multi",
@@ -379,7 +391,7 @@ def opciones_chat(perfil):
             if "gemini" in (principal, *(companeras if principal == INTI else [])):
                 buscar = st.toggle("Buscar en internet", key="buscar")
             st.toggle("Análisis profundo", key="profundo",
-                      help="Las IA razonan más y se les da más tiempo. Úsalo en consultas difíciles.")
+                      help="Las IA razonan más y después una de ellas ataca la respuesta para que INTI la corrija. Tarda más: úsalo en consultas difíciles.")
         if estado.adjuntos[perfil]:
             st.caption("Adjuntos de esta conversación")
             for nombre in list(estado.adjuntos[perfil]):
@@ -552,6 +564,44 @@ def es_de_otra(perfil, texto):
     return area if len(limpio) < 450 else ""
 
 
+def debatir(respuesta, directora, orden, instrucciones, preparar, avance, espacio):
+    """Otra IA ataca la respuesta y la directora la corrige. Devuelve (respuesta final, objeciones).
+
+    Si algo falla, la respuesta queda como estaba: el debate mejora, nunca bloquea.
+    """
+    def pedir(i, sistema, agregado):
+        mensajes, _ = preparar(i, 0.6)
+        return mensajes[:-1] + [{**mensajes[-1], "texto": f"{mensajes[-1]['texto']}\n\n{agregado}"}], sistema
+
+    objeciones = ""
+    for i in (x for x in orden if x != directora):
+        avance.update(label=f"{nombre_ia(i)} está atacando la respuesta para probarla…", state="running")
+        mensajes, sistema = pedir(i, ia.OPONENTE, f"RESPUESTA QUE DEBES ATACAR:\n{respuesta}")
+        tarea = {i: lambda i=i, m=mensajes: "".join(ia.generar(i, CLAVES[i], MODELOS[i], sistema, m))}
+        _, objeciones, error, _ = next(iter(ia.consultar_en_paralelo(tarea, maximo=50)))
+        if not error:
+            break
+    avance.update(label="Consulta terminada", state="complete")
+    if not objeciones:
+        return respuesta, ""
+    if "SIN OBJECIONES" in objeciones.upper()[:60]:
+        return respuesta, "El contradictor no encontró fallas de fondo."
+    avance.update(label="INTI está corrigiendo y reforzando la respuesta…", state="running")
+    mensajes, sistema = pedir(directora, instrucciones + ia.CORREGIR, f"TU RESPUESTA:\n{respuesta}\n\nOBJECIONES:\n{objeciones}")
+    texto = ""
+    try:
+        for parte in ia.generar(directora, CLAVES[directora], MODELOS[directora], sistema, mensajes, profundo=True):
+            texto += parte
+            espacio.markdown(mostrar(texto))
+    except Exception:
+        texto = ""
+    avance.update(label="Consulta terminada", state="complete")
+    # Una corrección cortada a la mitad es peor que la respuesta original.
+    if len(texto.strip()) < len(respuesta) * 0.5:
+        return respuesta, objeciones + "\n\n**INTI no alcanzó a corregir la respuesta con estas objeciones: tenlas en cuenta.**"
+    return ia.separar_acuerdo(texto)[0], objeciones
+
+
 def responder_inti(integrantes, instrucciones, preparar, buscar, perfil=""):
     """Consulta a todas las IA a la vez y une sus propuestas en una sola respuesta.
 
@@ -613,7 +663,10 @@ def responder_inti(integrantes, instrucciones, preparar, buscar, perfil=""):
             respuesta, acuerdo, diferencias = ia.separar_acuerdo(texto)
             if not respuesta:
                 raise ValueError("respuesta vacía")
-            return {**mensaje, "texto": respuesta, "acuerdo": acuerdo, "diferencias": diferencias,
+            objeciones = ""
+            if es_profundo():
+                respuesta, objeciones = debatir(respuesta, directora, orden, instrucciones, preparar, avance, espacio)
+            return {**mensaje, "texto": respuesta, "acuerdo": acuerdo, "diferencias": diferencias, "objeciones": objeciones,
                     "nota": " ".join(notas)}
         except Exception:
             espacio.empty()  # prueba con la siguiente directora
@@ -691,7 +744,7 @@ def pagina_conocimiento():
         st.info("Lo que cargues ahora se borra al recargar la página. En Conexiones se activa el guardado permanente.",
                 icon=":material/info:")
     if expuestas := ias_que_exponen():
-        st.warning(f"En sus planes gratuitos, {', '.join(map(nombre_ia, expuestas))} podría usar lo que envías para "
+        st.warning(f"Según su plan, {', '.join(map(nombre_ia, expuestas))} podría usar lo que envías para "
                    "mejorar sus productos. No cargues contratos, datos personales ni información confidencial.",
                    icon=":material/lock_open:")
 
@@ -812,6 +865,7 @@ def pagina_conexiones():
     st.write("En Streamlit, abre **Manage app > ⋮ > Settings > Secrets**. Agrega solo las que uses y nunca las subas a GitHub.")
     st.code('CLAVE_ACCESO = "una-clave-para-tu-equipo"\n'
             'GEMINI_API_KEY = "..."\nGROQ_API_KEY = "..."\n'
+            'DEEPSEEK_API_KEY = "..."\nZAI_API_KEY = "..."\n'
             'MISTRAL_API_KEY = "..."\nOPENROUTER_API_KEY = "..."\n'
             'OPENAI_API_KEY = "..."\nANTHROPIC_API_KEY = "..."\n'
             'GITHUB_TOKEN = "..."\nREPO_CONOCIMIENTO = "tu-usuario/inti-conocimiento"', language="toml")
