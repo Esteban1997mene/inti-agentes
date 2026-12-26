@@ -327,7 +327,7 @@ def pagina_excel(ctx):
     st.write("Libros con fórmulas: cambias un dato en Excel y todo se recalcula.")
     cotizacion, nomina, evaluacion = st.tabs(["Cotización", "Nómina", "Evaluación financiera"])
     with cotizacion:
-        _cotizacion()
+        _cotizacion(ctx)
     with nomina:
         _nomina()
     with evaluacion:
@@ -346,36 +346,87 @@ def _filas(tabla, obligatorios, vacios):
     return completas, incompletas
 
 
-def _cotizacion():
+def _tabla_cotizada(lista):
+    """Tabla con lo que armó el especialista Financiero. Lo que se edita se conserva al cambiar de página."""
+    clave = f"cot_items_{lista['id']}"
+    if clave not in estado:
+        lista["partida"] = [dict(i) for i in lista["items"]]
+    st.info("Esta lista viene de tu diseño y de los precios de Compras. Completa los valores vacíos.", icon=":material/link:")
+    if st.button("Empezar una cotización en blanco", icon=":material/restart_alt:"):
+        del estado.cotizacion
+        st.rerun()
+    df = pd.DataFrame(lista["partida"], columns=["descripcion", "unidad", "cantidad", "valor", "soporte"])
+    df["valor"] = pd.to_numeric(df["valor"], errors="coerce").astype("float")
+    df["cantidad"] = df["cantidad"].astype("float")
+    tabla = st.data_editor(df, num_rows="dynamic", width="stretch", hide_index=True, key=clave, column_config={
+        "descripcion": st.column_config.TextColumn("Descripción", width="large"), "unidad": st.column_config.TextColumn("Unidad", width="small"),
+        "cantidad": st.column_config.NumberColumn("Cantidad", min_value=0.0), "valor": st.column_config.NumberColumn("Valor unitario", min_value=0.0, format="localized"),
+        "soporte": st.column_config.TextColumn("De dónde sale (interno, no va en el archivo)", disabled=True, width="medium")})
+    return tabla.astype({"descripcion": "object", "unidad": "object", "soporte": "object"}).where(tabla.notna(), None)
+
+
+def _guardar_precios(ctx, items):
+    import cotizador  # aquí y no arriba: cotizador usa esta página a través de proveedores
+
+    if st.button("Recordar estos precios para próximas cotizaciones", icon=":material/bookmark_add:", disabled=not items,
+                 help="Quedan en la lista de precios de Intiled. INTI la usa cuando Compras no encuentra un valor."):
+        previos = cotizador.lista_propia(ctx)
+        hoy = date.today().isoformat()
+        previos.update({cotizador.clave(i["descripcion"]): (i["descripcion"], i["unidad"], float(i["valor"]), hoy) for i in items
+                        if not str(i.get("soporte") or "").startswith("Compras")})
+        try:
+            ctx.guardar("financiero", "doc", cotizador.LISTA, cotizador.escribir_lista(previos))
+            ctx.avisar("Precios guardados en la lista de Intiled.")
+        except Exception as error:
+            st.error(str(error))
+
+
+def _cotizacion(ctx):
     a, b = st.columns(2)
     d = {"numero": a.text_input("Número", "001"), "cliente": b.text_input("Cliente", key="cot_cliente"),
          "proyecto": a.text_input("Proyecto", key="cot_proyecto"), "validez": b.number_input("Validez (días)", 1, 365, 30),
          "pago": a.text_input("Forma de pago", "50 % anticipo y 50 % contra entrega"), "plazo": b.text_input("Plazo de entrega", "[POR CONFIRMAR]")}
-    tabla = st.data_editor(
-        pd.DataFrame({"descripcion": pd.Series([""] * 3, dtype="str"), "unidad": pd.Series(["un"] * 3, dtype="str"),
-                      "cantidad": pd.Series([None] * 3, dtype="float"), "valor": pd.Series([None] * 3, dtype="float")}),
-        num_rows="dynamic", width="stretch", hide_index=True, key="cot_items",
-        column_config={"descripcion": st.column_config.TextColumn("Descripción", width="large"),
-                       "unidad": st.column_config.TextColumn("Unidad", width="small"),
-                       "cantidad": st.column_config.NumberColumn("Cantidad", min_value=0.0),
-                       "valor": st.column_config.NumberColumn("Valor unitario", min_value=0.0, format="$ %d")})
-    d["aiu"] = st.toggle("Incluir AIU (administración, imprevistos y utilidad)")
+    lista = estado.get("cotizacion")
+    if lista:
+        tabla = _tabla_cotizada(lista)
+    else:
+        tabla = st.data_editor(
+            pd.DataFrame({"descripcion": pd.Series([""] * 3, dtype="str"), "unidad": pd.Series(["un"] * 3, dtype="str"),
+                          "cantidad": pd.Series([None] * 3, dtype="float"), "valor": pd.Series([None] * 3, dtype="float")}),
+            num_rows="dynamic", width="stretch", hide_index=True, key="cot_items",
+            column_config={"descripcion": st.column_config.TextColumn("Descripción", width="large"),
+                           "unidad": st.column_config.TextColumn("Unidad", width="small"),
+                           "cantidad": st.column_config.NumberColumn("Cantidad", min_value=0.0),
+                           "valor": st.column_config.NumberColumn("Valor unitario", min_value=0.0, format="$ %d")})
+    aiu = (lista or {}).get("aiu") or ()
+    version = (lista or {}).get("id", "")
+    d["aiu"] = st.toggle("Incluir AIU (administración, imprevistos y utilidad)", bool(aiu), key=f"cot_aiu_{version}")
     if d["aiu"]:
         c = st.columns(3)
         d["a"], d["i"], d["u"] = (c[n].number_input(t, 0.0, 100.0, v) for n, (t, v) in enumerate(
-            (("Administración (%)", 10.0), ("Imprevistos (%)", 5.0), ("Utilidad (%)", 5.0))))
+            zip(("Administración (%)", "Imprevistos (%)", "Utilidad (%)"), aiu or (10.0, 5.0, 5.0))))
     c = st.columns(2)
     modos = ["Sobre toda la venta", "Solo sobre la utilidad", "Sin IVA"] if d["aiu"] else ["Sobre toda la venta", "Sin IVA"]
-    d["iva_modo"] = c[0].selectbox("IVA", modos, help="Los equipos con certificado UPME pueden estar excluidos. Confírmalo con contabilidad.")
+    d["iva_modo"] = c[0].selectbox("IVA", modos, index=1 if aiu and d["aiu"] else 0, key=f"cot_iva_{version}_{d['aiu']}", help="Los equipos con certificado UPME pueden estar excluidos. Confírmalo con contabilidad.")
     d["iva"] = c[1].number_input("Tarifa de IVA (%)", 0.0, 100.0, 19.0)
     d["condiciones"] = st.text_area("Condiciones", "Precios en pesos colombianos.\nLa garantía de los equipos es la del fabricante.\n"
                                                    "No incluye obras ni trámites que no estén descritos.")
     items, incompletas = _filas(tabla, ("descripcion", "cantidad", "valor"), {"unidad": ""})
     if incompletas:
-        st.warning(f"Hay {incompletas} ítems sin descripción, cantidad o valor. No entrarán en el archivo.")
+        st.warning(f"Hay {incompletas} ítems sin descripción, cantidad o valor. No entrarán en el archivo, así que el total está incompleto: "
+                   "no lo envíes al cliente hasta llenarlos.", icon=":material/warning:")
+    if lista:
+        antes = {i["descripcion"]: i["valor"] for i in lista["partida"]}
+        lista["items"] = [{**i, "valor": i["valor"] or None, "soporte": i["soporte"] if antes.get(i["descripcion"]) == (i["valor"] or None) else "Escrito a mano"}
+                          for i in tabla.to_dict("records") if i["descripcion"]]
+        _guardar_precios(ctx, [i for i in lista["items"] if i["valor"] and i["cantidad"]])
+    if incompletas:
+        faltan = [str(i["descripcion"]) for i in tabla.to_dict("records") if i.get("descripcion") and not (i.get("valor") or 0) > 0]
+        d["condiciones"] = "BORRADOR INCOMPLETO: el total no incluye las partidas sin valor.\n" + "\n".join(f"Falta el valor de: {x}" for x in faltan) + "\n" + d["condiciones"]
     if items:
         st.metric("Costo directo", f"$ {sum(round(i['cantidad'] * i['valor']) for i in items):,.0f}".replace(",", "."))
-        st.download_button("Descargar cotización", libros.cotizacion(d, items), f"Cotizacion {_nombre(d['numero'])}.xlsx", XLSX,
+        st.download_button("Descargar borrador incompleto" if incompletas else "Descargar cotización", libros.cotizacion(d, items),
+                           f"Cotizacion {_nombre(d['numero'])}{' BORRADOR INCOMPLETO' if incompletas else ''}.xlsx", XLSX,
                            type="primary", icon=":material/download:")
     else:
         st.caption("Completa al menos un ítem para descargar el archivo.")
