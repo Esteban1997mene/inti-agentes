@@ -276,7 +276,7 @@ def pintar_proceso(m):
         st.caption(m["nota"])
 
 
-def traspasar(perfil, destino, texto, consulta=""):
+def traspasar(perfil, destino, texto, consulta="", luego=""):
     """Lleva la consulta al especialista que corresponde, con lo último que se habló aquí, y abre su chat."""
     chat, nombre = estado.chats[perfil], PERFILES[destino]["nombre"]
     previos = [m for m in chat if "traspaso" not in m][-2:]
@@ -285,11 +285,11 @@ def traspasar(perfil, destino, texto, consulta=""):
         chat += [{"rol": "user", "texto": texto, "traspaso": destino},
                  {"rol": "assistant", "traspaso": destino, "texto": f"Esto le corresponde a **{nombre}**. Ya le pasé tu consulta."}]
     ultimas = [m["texto"] for m in estado.chats[destino] if m["rol"] == "user" and "traspaso" not in m][-1:]
-    if not consulta and ultimas == [texto]:
+    if not consulta and not luego and ultimas == [texto]:
         avisar(f"{nombre} ya respondió esta consulta.")
     else:
         avisar(f"{PERFILES[perfil]['nombre']} le pasó tu consulta a {nombre}.")
-        estado.pendiente[destino] = {"texto": consulta or texto, "origen": perfil, "contexto": contexto}
+        estado.pendiente[destino] = {"texto": consulta or texto, "origen": perfil, "contexto": contexto, **({"luego": luego} if luego else {})}
         estado.adjuntos[destino].update(estado.adjuntos[perfil])
     st.switch_page(PAGINAS[destino])
 
@@ -395,6 +395,11 @@ def opciones_chat(perfil):
                 otras = [i for i in DISPONIBLES if i != principal]
                 companeras = st.pills("Verifican la respuesta", otras, selection_mode="multi",
                                       format_func=nombre_ia, default=otras[:1], key=f"revisoras_{principal}")
+            if sin_saldo := [i for i in DISPONIBLES if ia.en_pausa(i, "saldo")]:
+                st.caption(f":material/pause_circle: Sin saldo, en pausa: {', '.join(map(nombre_ia, sin_saldo))}.")
+                if st.button("Ya recargué, probar de nuevo", key="reactivar", type="tertiary"):
+                    ia.PAUSA.clear()
+                    st.rerun()
             if "gemini" in (principal, *(companeras if principal == INTI else [])):
                 buscar = st.toggle("Buscar en internet", key="buscar")
             st.toggle("Análisis profundo", key="profundo",
@@ -427,6 +432,8 @@ def responder(perfil, entrada, principal, companeras, buscar):
             r"solar|fotovolt|kwp|sistema|diseñ", f"{entrada['texto']} {entrada.get('contexto', '')}", re.I)):
         adjuntos.append(("Diseño solar actual", estado.solar["memoria"]))
 
+    if principal == INTI:
+        companeras = ia.activas(companeras)
     chat.append({"rol": "user", **entrada})
     pintar_mensaje(perfil, chat[-1], len(chat) - 1, False)
 
@@ -460,6 +467,8 @@ def responder(perfil, entrada, principal, companeras, buscar):
                 entrada["texto"], "pedido" in estado, estado.get("espera_dato")):
             if diseno := disenar(entrada["texto"], principal, companeras):
                 chat.append(diseno)
+                if entrada.get("luego") and diseno.get("diseno"):
+                    traspasar(perfil, "financiero", entrada["luego"])
                 return True
         if perfil == "compras" and compras.pide_buscar(entrada["texto"]):
             items = compras.leer_lista(entrada["texto"])
@@ -500,17 +509,21 @@ def disenar(texto, principal, companeras):
             contexto = ("La persona responde con un dato que se le pidió para el diseño: disenar es true.\n" if espera else
                         "Ya existe un diseño; la persona puede estar pidiendo un cambio.\n" if anterior else "")
             partes = {i: leido[:min(ia.IAS[i]["contexto"], 30_000)] for i in candidatas}
-            consultas = ia.consultar_en_paralelo(
-                {i: lambda i=i: pedir_texto(i, automatico.EXTRAER, f"{contexto}TEXTO:\n{partes[i]}") for i in candidatas}, maximo=20)
-            for i, salida, error, _ in consultas:  # vale la primera que lea bien los datos
-                try:
-                    if error:
-                        raise error
-                    datos, entendido = automatico.interpretar(salida, partes[i]), True
+            # De a dos, para no gastar el cupo de todas en un paso previo.
+            for pareja in (candidatas[n:n + 2] for n in range(0, len(candidatas), 2)):
+                consultas = ia.consultar_en_paralelo(
+                    {i: lambda i=i: pedir_texto(i, automatico.EXTRAER, f"{contexto}TEXTO:\n{partes[i]}") for i in pareja}, maximo=15)
+                for i, salida, error, _ in consultas:  # vale la primera que lea bien los datos
+                    try:
+                        if error:
+                            raise error
+                        datos, entendido = automatico.interpretar(salida, partes[i]), True
+                        break
+                    except Exception as fallo:
+                        avance.write(f":material/close: {ia.explicar_error(fallo, nombre_ia(i))}")
+                consultas.close()
+                if entendido:
                     break
-                except Exception as fallo:
-                    avance.write(f":material/close: {ia.explicar_error(fallo, nombre_ia(i))}")
-            consultas.close()
         if not entendido and (rescate := automatico.lectura_de_emergencia(texto)):
             datos, sin_leer = rescate
             entendido = True
@@ -626,7 +639,7 @@ def responder_inti(integrantes, instrucciones, preparar, buscar, perfil=""):
         trabajos[i] = lambda i=i, m=mensajes, b=busca, modelo=modelo_de(i, buscar), hondo=es_profundo(): "".join(
             ia.generar(i, CLAVES[i], modelo, instrucciones, m, b, web, hondo))
 
-    tiempos, espera = {}, {"maximo": 110, "gracia": 40} if es_profundo() else {}
+    tiempos, espera = {}, {"maximo": 110, "gracia": 40} if es_profundo() else {"extra": 60}
     avance = st.status(f"INTI está consultando {len(trabajos)} IA…")
     espacio = st.empty()
     for i, texto, error, segundos in ia.consultar_en_paralelo(trabajos, **espera):
@@ -647,6 +660,7 @@ def responder_inti(integrantes, instrucciones, preparar, buscar, perfil=""):
     avance.update(label="INTI está uniendo las respuestas…" if len(propuestas) > 1 else "Consulta terminada")
     if not propuestas:
         st.error("Ninguna IA pudo responder. " + " ".join(fallas))
+        avance.update(label="Sin respuesta", state="error")
         return None
 
     mensaje = {"rol": "assistant", "ia": INTI, "propuestas": propuestas, "web": web, "acuerdo": "",
@@ -724,7 +738,11 @@ def pagina_chat(perfil):
 
     # Si la consulta es de otra área, pasa de inmediato, sin poner a pensar a este especialista.
     if entrada and "origen" not in entrada and "detalle" not in entrada:
-        destino = perfiles.area_de(entrada["texto"], perfil)
+        if partes := cotizador.partir(entrada["texto"]):  # primero diseña Técnico y luego cotiza Financiero
+            entrada = {**entrada, "texto": partes[0], "luego": partes[1]}
+            if perfil != "tecnico":
+                traspasar(perfil, "tecnico", partes[0], luego=partes[1])
+        destino = "" if partes else perfiles.area_de(entrada["texto"], perfil)
         if destino:
             traspasar(perfil, destino, entrada["texto"])
 
