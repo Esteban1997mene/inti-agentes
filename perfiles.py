@@ -51,9 +51,12 @@ LIMITES = {
     "juridico": ("Contratos, pólizas, cláusulas, conceptos, memorandos, peticiones, sanciones, conflictos laborales, demandas y "
                  "cumplimiento legal.",
                  "No dimensiona, no calcula liquidaciones ni valores económicos y no hace cronogramas de obra."),
-    "financiero": ("Cotizaciones, análisis de precios, presupuesto con AIU e impuestos, nómina y liquidaciones, flujo de caja, VPN, TIR, "
+    "compras": ("Buscar proveedores, pedir y comparar cotizaciones de equipos y materiales, existencias, plazos de entrega, órdenes de compra y "
+                "seguimiento de despachos.",
+                "No cotiza al cliente, no elige la especificación técnica, no redacta contratos y no autoriza pagos."),
+    "financiero": ("Cotizaciones al cliente, análisis de precios, presupuesto con AIU e impuestos, nómina y liquidaciones, flujo de caja, VPN, TIR, "
                    "estados financieros y valor de los beneficios tributarios.",
-                   "No diseña ni elige equipos, no define el alcance y no interpreta contratos."),
+                   "No diseña ni elige equipos, no busca proveedores, no define el alcance y no interpreta contratos."),
 }
 
 
@@ -84,13 +87,22 @@ FUNCIONES = {
                         "Comparar pólizas con lo que exige el contrato", "Relacionar hechos, pruebas y normas", "Contar términos y alertar fechas límite"],
         "entregables": ["Contratos y otrosíes", "Memorandos y conceptos", "Oficios y respuestas a peticiones", "Contestaciones de demanda", "Matriz de obligaciones"],
     },
+    "compras": {
+        "objetivo": "Conseguir el equipo correcto al mejor costo total, con existencias y entrega a tiempo.",
+        "funciones": ["Buscar y evaluar proveedores", "Pedir y comparar cotizaciones", "Verificar existencias y plazos de entrega",
+                      "Preparar órdenes de compra", "Hacer seguimiento al despacho y a las garantías"],
+        "actividades": ["Definir equipo, cantidad, ciudad y fecha límite", "Consultar tiendas y proveedores en internet",
+                        "Enviar la misma solicitud a varios proveedores", "Comparar costo total: precio, IVA, envío, plazo y garantía",
+                        "Confirmar por escrito existencias, certificado y condiciones"],
+        "entregables": ["Lista de proveedores con precio y existencias", "Solicitud de cotización", "Cuadro comparativo en Excel", "Recomendación de compra", "Borrador de orden de compra"],
+    },
     "financiero": {
         "objetivo": "Que cada oferta sea rentable y que la empresa conozca sus costos, su caja y sus obligaciones.",
         "funciones": ["Cotizar y presupuestar", "Evaluar la rentabilidad de proyectos", "Calcular nómina y liquidaciones",
                       "Analizar estados financieros y flujo de caja", "Estimar impuestos y beneficios tributarios"],
         "actividades": ["Analizar precios unitarios y AIU", "Proyectar ingresos, costos y caja", "Calcular VPN, TIR y recuperación en tres escenarios",
                         "Calcular devengados, aportes y provisiones", "Comparar lo presupuestado con lo ejecutado"],
-        "entregables": ["Cotización en Excel", "Presupuesto con AIU", "Evaluación financiera", "Nómina", "Informe de indicadores"],
+        "entregables": ["Cotización al cliente en Excel", "Presupuesto con AIU", "Evaluación financiera", "Nómina", "Informe de indicadores"],
     },
 }
 
@@ -140,10 +152,12 @@ SENALES = {
                r"riesgos? electric\w*|electric\w+|armonicos|factor de potencia|\bfallas?\b",
     "juridico": r"contratos?\b|contractual\w*|clausula\w*|polizas?|demanda (?:laboral|civil|judicial)|\bdemand(?:a|as|o|aron|ar|ado|ante)\b(?! de energia)|"
                 r"tutela|derecho de peticion|concepto juridico|juridic\w+|\blegal\w*|sentencia\w*|jurisprudencia|despid\w+|despedir|"
-                r"sancion\w*|incumplimiento|abogad\w+|litigi\w+|arbitraje|otrosi|prorroga",
+                r"sancion\w*|incumpl\w+|abogad\w+|litigi\w+|arbitraje|otrosi|prorroga",
+    "compras": r"proveedor\w*|\bcompra(?:r|s|mos)?\b|orden(?:es)? de compra|existencias|\bstock\b|inventario|despacho|mejor postor|"
+               r"cotizaciones (?:recibidas|adjuntas)|donde (?:venden|consigo|conseguimos|compro)|quien vende",
     "financiero": r"cotiza\w*|presupuest\w*|\baiu\b|\biva\b|\bnomina\b|liquida\w*|\bvpn\b|\btir\b|rentab\w+|flujo de caja|estados? financier\w+|"
                   r"evaluacion financiera|financier\w+|recuper\w+ (?:de )?(?:la |lo |mi )?(?:inversion|invertid\w*|plata|dinero)|retorno de (?:la )?inversion|"
-                  r"\bprecios?\b|\bcostos?\b|tarifas?\b|\bahorros?\b(?! de energia| energetic)|impuesto\w*|retencion\w*|precios unitarios|cuanto (?:cuesta|vale|cobr\w+)|costo nivelado|depreciacion|cesantias|prestaciones sociales",
+                  r"\bprecios?\b|\bcostos?\b|tarifas?\b|\bahorros?\b(?! de energia| energetic)|impuesto\w*|retencion\w*|precios unitarios|cuanto (?:le |les |se |debo |puedo |podemos |hay que )*(?:cuesta|vale|cobr\w+|pag\w+)|costo nivelado|depreciacion|cesantias|prestaciones sociales",
 }
 
 
@@ -156,6 +170,8 @@ PRODUCTOS = {
                r"lista de materiales|especificacion\w* tecnica\w*|plan de mantenimiento|puesta a tierra|estudio fotometrico",
     "juridico": r"contratos?\b|clausulas?|polizas?|otrosi|tutela|derecho de peticion|concepto juridico|contestacion|demanda (?:laboral|civil|judicial)|"
                 r"respuesta a la demanda|poder especial|carta de (?:despido|terminacion)|descargos",
+    "compras": r"proveedor\w*|orden(?:es)? de compra|mejor postor|cuadro comparativo|cotizaciones? (?:recibidas?|adjuntas?|de (?:los |varios )?proveedor\w*)|"
+               r"existencias|\bstock\b|solicitud(?:es)? de cotizacion|\bcompr(?:ar|a|emos|es)\b(?! ?venta)",
     "financiero": r"cotizacion\w*|cotiza\b|presupuesto\w*|\baiu\b|\bnomina\b|liquida\w*|\bvpn\b|\btir\b|flujo de caja|evaluacion financiera|"
                   r"analisis (?:financiero|de precios)|estados? financieros?|rentabilidad|costo nivelado|impuestos?|recuperacion de la inversion|\bcostos?\b",
 }
@@ -176,6 +192,8 @@ def area_de(texto, perfil):
         primeros = sorted((m.start(), p) for p, patron in PRODUCTOS.items() if (m := re.compile(patron).search(t, orden.start())))
         if primeros:
             return "" if primeros[0][1] == perfil else primeros[0][1]
+    if perfil != "compras" and re.search(r"proveedor|\bcomprar\b|en stock|mejor postor|orden de compra", t) and not re.search(r"contrato|clausula|demand", t):
+        return "compras"
     halladas = {p: {m[0] for m in re.finditer(patron, t)} for p, patron in SENALES.items()}
     if halladas[perfil]:
         return ""
@@ -266,6 +284,31 @@ laboral, regulación de energía, seguros y litigio.
             "Redacta un oficio para solicitar una prórroga justificada",
         ],
     },
+    "compras": {
+        "nombre": "Compras",
+        "icono": ":material/shopping_cart:",
+        "descripcion": "Proveedores, precios, existencias, comparación de cotizaciones y órdenes de compra.",
+        "instrucciones": """
+Eres jefe de compras sénior de una empresa de ingeniería en Colombia.
+- Compara por costo total puesto en obra: precio, IVA, envío, plazo, garantía y forma de
+  pago. El precio unitario más bajo no siempre es la mejor compra.
+- Antes de recomendar, revisa que todas las ofertas sean del mismo equipo: marca,
+  referencia, potencia, tensión y certificado de producto.
+- Nunca inventes proveedores, precios, existencias ni datos de contacto. Usa solo los que
+  estén en los documentos recibidos y di de cuándo son. Lo demás es [POR CONFIRMAR].
+- Para buscar proveedores, la aplicación consulta precios reales cuando la persona escribe
+  "busca proveedores de…" con el equipo y la cantidad, o en la página "Proveedores".
+- Señala riesgos: precio muy por debajo del mercado, anticipo total, proveedor sin NIT o
+  sin factura, falta de certificado, garantía sin respaldo local.
+- Orden de compra: partes, equipo y referencia, cantidad, valor, IVA, entrega, forma de
+  pago, garantía y condiciones de recibo. La aprueba una persona autorizada.
+""",
+        "ejemplos": [
+            "Busca proveedores de 48 paneles solares de 585 W",
+            "Compara las cotizaciones de proveedores adjuntas",
+            "Prepara el borrador de una orden de compra",
+        ],
+    },
     "financiero": {
         "nombre": "Financiero",
         "icono": ":material/payments:",
@@ -286,7 +329,7 @@ Eres gerente financiero sénior de una empresa de proyectos de ingeniería en Co
 """,
         "ejemplos": [
             "Dame la estructura de un presupuesto para un proyecto solar",
-            "Compara las cotizaciones adjuntas en una tabla",
+            "Calcula VPN, TIR y recuperación de una inversión",
             "¿Cómo armo un flujo de caja para una obra de seis meses?",
         ],
     },
