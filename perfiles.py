@@ -198,7 +198,7 @@ def area_de(texto, perfil):
     if perfil != "juridico" and re.search(r"\b(?:defiend\w*|nos (?:reclam|demand|sancion|cobr)\w+|me (?:demand|sancion)\w+)\b", t):
         return "juridico"
     halladas = {p: {m[0] for m in re.finditer(patron, t)} for p, patron in SENALES.items()}
-    if halladas[perfil]:
+    if halladas.get(perfil):
         return ""
     otras = sorted(((len(s), p) for p, s in halladas.items() if s), reverse=True)
     if not otras or (len(otras) > 1 and otras[0][0] == otras[1][0]):
