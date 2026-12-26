@@ -160,7 +160,7 @@ def crear_word(texto, portada=None):
                             corrida.font.size = Pt(9.5)
                     if n == 0:
                         for celda in destino:
-                            _sombrear(celda, "0F3B34")
+                            _sombrear(celda, "1F448B")
                         repetir = OxmlElement("w:tblHeader")
                         tabla.rows[0]._tr.get_or_add_trPr().append(repetir)
                 doc.add_paragraph()
