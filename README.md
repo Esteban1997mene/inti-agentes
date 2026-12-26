@@ -19,6 +19,7 @@ documentos y entrega una sola respuesta, con el nivel de acuerdo entre ellas.
 | `automatico.py` | Lee el pedido del chat Técnico y elige los parámetros del diseño |
 | `compras.py` | Busca proveedores, lee precio y existencias, compara y redacta la solicitud |
 | `proveedores.py` | Página Proveedores |
+| `cotizador.py` | Une diseño, precios de Compras y lista propia en una cotización |
 | `retie.py` | Cálculos, planos y matriz de los 24 puntos del RETIE, sin IA |
 | `libros.py` | Cotización, nómina y evaluación en Excel, sin IA |
 | `ia.py` | Conexión con cada IA y motor INTI, que las une |
