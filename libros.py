@@ -7,7 +7,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter as L
 
-VERDE, CLARO, ENTRADA = "0F3B34", "EDF3F0", "FFF6DC"
+VERDE, CLARO, ENTRADA = "1F448B", "EEF3FB", "FFF6DC"
 PESOS, PORC = '"$"#,##0;[Red]-"$"#,##0', "0.0%"
 LINEA = Border(*[Side(style="thin", color="D5E0DB")] * 4)
 
@@ -32,7 +32,7 @@ def _titulo(h, texto, detalle=""):
     h["A1"] = texto
     h["A1"].font = Font(size=16, bold=True, color=VERDE)
     h["A2"] = detalle
-    h["A2"].font = Font(size=10, color="5F736D")
+    h["A2"].font = Font(size=10, color="5B6B8C")
 
 
 def _encabezado(h, fila, textos):
@@ -311,5 +311,5 @@ def evaluacion(d):
                            "El ahorro supone que toda la energía se aprovecha a la tarifa plena. Los excedentes entregados a la red "
                            "pueden valer menos: ajusta la tarifa si exportas mucha energía.",
                            "Los supuestos y el beneficio tributario deben validarse con contabilidad."), 13):
-        r.cell(i, 1, t).font = Font(size=10, color="5F736D")
+        r.cell(i, 1, t).font = Font(size=10, color="5B6B8C")
     return _bytes(libro)
