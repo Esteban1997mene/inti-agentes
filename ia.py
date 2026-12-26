@@ -156,6 +156,19 @@ def generar(ia, clave, modelo, instrucciones, mensajes, buscar=False, fuentes=No
             yield from flujo.text_stream
 
 
+def descubrir(ia, clave, modelo, instrucciones, texto):
+    """Pide direcciones de internet a una IA que sabe buscar. Devuelve texto con direcciones, sin garantía de que sirvan."""
+    if ia == "gemini":
+        fuentes = {}
+        salida = "".join(generar(ia, clave, modelo, instrucciones, [{"rol": "user", "texto": texto}], True, fuentes))
+        return "\n".join([*fuentes, salida])
+    cliente = openai.OpenAI(api_key=clave, base_url=IAS[ia]["url"], timeout=40, max_retries=0)
+    r = cliente.chat.completions.create(
+        model=modelo, messages=[{"role": "system", "content": instrucciones}, {"role": "user", "content": texto}],
+        extra_body={"tools": [{"type": "browser_search"}], "tool_choice": "required", "reasoning_effort": "low"})
+    return r.choices[0].message.content or ""
+
+
 def revisar(ia, clave, modelo, pregunta, respuesta, contexto):
     """Pide a otra IA que revise. Devuelve (veredicto, observaciones)."""
     mensaje = (
