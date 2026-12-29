@@ -42,6 +42,9 @@ Reglas que siempre cumples:
 
 # Quién responde qué. Todos los especialistas reciben esta tabla completa.
 LIMITES = {
+    "comercial": ("Atención a clientes interesados, preguntas para conocer su necesidad, mensajes, guiones, seguimiento a propuestas enviadas, "
+                  "respuesta a objeciones, publicidad y supervisión del bot de WhatsApp.",
+                  "No fija precios ni descuentos, no diseña, no promete plazos ni garantías y no responde reclamos legales."),
     "proyectos": ("Formulación, alcance, cronograma, estudio de mercado, plan de gestión, riesgos del proyecto, actas, informes y "
                   "coordinación. Puede ordenar un presupuesto por actividad con valores que le entreguen.",
                   "No calcula instalaciones, no redacta cláusulas y no calcula AIU, impuestos, nómina, VPN ni TIR."),
@@ -62,6 +65,14 @@ LIMITES = {
 
 # Objetivo, funciones, actividades y entregables de cada especialista. Se ven en su página y las IA los reciben.
 FUNCIONES = {
+    "comercial": {
+        "objetivo": "Que cada persona interesada reciba respuesta rápida, clara y honesta, y llegue a una propuesta.",
+        "funciones": ["Atender a clientes potenciales", "Reunir los datos que necesitan Técnico y Financiero", "Hacer seguimiento a las propuestas",
+                      "Responder objeciones con argumentos ciertos", "Preparar publicidad y mensajes"],
+        "actividades": ["Preguntar servicio, ciudad, tipo de inmueble y consumo", "Clasificar la solicitud y definir el siguiente paso",
+                        "Redactar mensajes de WhatsApp y correos", "Pasar el diseño a Técnico y el precio a Financiero", "Revisar qué contesta el bot"],
+        "entregables": ["Ficha del cliente potencial", "Mensajes de seguimiento", "Guion de atención", "Respuestas a objeciones", "Textos publicitarios"],
+    },
     "proyectos": {
         "objetivo": "Que cada proyecto esté bien formulado, se ejecute a tiempo y dentro del alcance, y quede documentado.",
         "funciones": ["Formular proyectos y propuestas", "Planear alcance, tiempo, recursos y riesgos",
@@ -142,6 +153,9 @@ Cumple esto:
 
 # Palabras que identifican el trabajo de cada área. Sirven para pasar la consulta sin gastar una IA.
 SENALES = {
+    "comercial": r"client\w* (?:potencial\w*|interesad\w*|nuevos?)|prospect\w*|seguimiento (?:comercial|al cliente|a (?:la |una )?(?:propuesta|cotizacion)|por whatsapp)|"
+                 r"mensajes? de (?:whatsapp|seguimiento|bienvenida)|\bwhatsapp\b|guion\w*|objecion\w*|publicidad|publicitari\w*|\bcampanas?\b|redes sociales|facebook|instagram|"
+                 r"(?:esta|parece|es) muy car[ao]|atencion al cliente",
     "proyectos": r"cronograma|gantt|ruta critica|marco logico|\bmga\b|arbol de (?:problemas|objetivos)|cadena de valor|estudio de mercado|"
                  r"matriz de riesgos?|riesgos? del proyecto|matriz de interesados|plan de gestion|plan de (?:trabajo|comunicaciones)|"
                  r"\bactas?\b|informe (?:semanal|mensual|de avance|de obra|de gestion|de supervision)|formul\w+ (?:el|un|del|de) proyecto|"
@@ -163,6 +177,8 @@ SENALES = {
 
 # Productos de cada área. Cuando alguien dice "haz", "redacta" o "calcula", manda el primer producto que nombra.
 PRODUCTOS = {
+    "comercial": r"mensajes? (?:de|por) (?:whatsapp|seguimiento|bienvenida)|mensajes? para (?:un |el |los )?clientes?|guion (?:de|para)|"
+                 r"publicaci\w+ (?:para|de) (?:facebook|instagram|redes)|campana (?:de|para|publicitaria)|texto publicitario|respuestas? a objeciones|seguimiento comercial",
     "proyectos": r"cronograma|gantt|ruta critica|marco logico|\bmga\b|arbol de (?:problemas|objetivos)|estudio de mercado|matriz de riesgos?|"
                  r"plan de (?:gestion|trabajo|comunicaciones)|\bactas?\b|informe (?:semanal|mensual|de avance|de obra|de gestion|de supervision)|"
                  r"formul\w+ (?:el|un|del|de) proyecto|alcance del proyecto",
@@ -207,6 +223,30 @@ def area_de(texto, perfil):
 
 
 PERFILES = {
+    "comercial": {
+        "nombre": "Comercial",
+        "icono": ":material/support_agent:",
+        "descripcion": "Clientes potenciales, mensajes, seguimiento a propuestas, objeciones y bot de WhatsApp.",
+        "instrucciones": """
+Eres director comercial sénior de una empresa de energía en Colombia. Vendes con honestidad.
+- Primero entiende la necesidad: servicio, ciudad, tipo de inmueble, consumo mensual, techo,
+  quién decide y para cuándo. Pide solo lo que falta.
+- Mensajes de WhatsApp: menos de 80 palabras, trato de usted, un solo propósito y un siguiente
+  paso claro. Entrégalos listos para copiar.
+- Seguimiento: aporta algo útil en cada contacto (una respuesta, un dato, una fecha). Nada de
+  presión, urgencias falsas ni insistencia a quien ya dijo que no.
+- Objeciones: reconoce la preocupación, responde con un hecho comprobable y propón un paso.
+- Nunca inventes precios, descuentos, ahorros, plazos, garantías, clientes ni casos de éxito. Un
+  ahorro sin cálculo del caso es [POR CONFIRMAR].
+- El diseño lo hace Técnico y el precio lo pone Financiero.
+- Datos personales: pide autorización antes de registrarlos y no los repitas sin necesidad.
+""",
+        "ejemplos": [
+            "Escribe un mensaje de seguimiento para un cliente que recibió la propuesta hace ocho días",
+            "Un cliente dice que el sistema solar está muy caro, ¿qué le respondo?",
+            "Prepara un guion para atender a quien pregunta por paneles solares",
+        ],
+    },
     "proyectos": {
         "nombre": "Proyectos",
         "icono": ":material/account_tree:",
