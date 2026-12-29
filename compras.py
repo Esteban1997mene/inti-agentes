@@ -149,6 +149,22 @@ def _tensiones(texto):
     return {n for n, g in enumerate(_REDES) if g & vistos}
 
 
+def tension_escrita(texto, referencia=""):
+    """Grupos de tensión de red que declara una ficha de inversor; vacío si no está claro."""
+    t = plano(texto)
+    halladas = set()
+    for m in re.finditer(r"(?:(?:voltaje|tension)[^.;|]{0,45}?(?:red|ac|ca|nominal|salida)|@|salida ac|red de)[^.;|]{0,25}?(\d{3}(?:\s*/\s*\d{3})?\s*v)(?!\w*dc)", t):
+        halladas |= _tensiones(m[1])
+    if len(halladas) == 1:
+        return halladas
+    ref = plano(referencia)
+    if re.search(r"-lv\b|\blv\b|xl2\b", ref):
+        return {0}
+    if re.search(r"-mv\b|\bmv\b|-hv\b|\bhv\b", ref):
+        return {1, 2}
+    return set()
+
+
 def coincide(equipo, titulo):
     """True si el título corresponde al equipo: misma familia y mismas medidas principales."""
     if familia(equipo) and familia(equipo)[0] == "cable":
@@ -156,7 +172,7 @@ def coincide(equipo, titulo):
     if familia(equipo) and familia(equipo)[0] == "breaker":
         return _interruptor(equipo, titulo)
     if familia(equipo) and familia(equipo)[0] == "inversor":
-        pedida, dada = _tensiones(equipo), _tensiones(titulo)
+        pedida, dada = _tensiones(equipo), _tensiones(titulo) or tension_escrita("", titulo)
         if pedida and dada and not pedida & dada:
             return False
     f, t = familia(equipo), plano(titulo)
@@ -378,7 +394,7 @@ def detalles(pagina):
     for m in re.finditer(r"garantia[^.;]{0,30}?(\d{1,2}) anos|(\d{1,2}) anos de garantia(?! (?:de )?(?:potencia|rendimiento|produccion|lineal|eficiencia))", p):
         if not re.search(r"potencia|rendimiento|produccion|lineal|eficiencia", m[0]):
             garantia.append(int(m[1] or m[2]))
-    return {"correo": min(correos, key=len).lower() if correos else "", "whatsapp": wa[1] if wa else "", "iva": iva,
+    return {"red": sorted(tension_escrita(t[:9000])), "correo": min(correos, key=len).lower() if correos else "", "whatsapp": wa[1] if wa else "", "iva": iva,
             "telefono": re.sub(r"[^\d+]", "", tel[1].replace("%20", "")) if tel else "", "garantia": min(garantia) if garantia else None}
 
 
@@ -506,13 +522,18 @@ def evaluar(ofertas, cantidad, iva=19.0, pesos=None, equipo=""):
         o = dict(o)
         o["pendiente"] = [n for n, falta in (("precio", not o["precio"]), ("IVA", o["iva"] == "Por confirmar"), ("envío", o["flete"] is None),
                                              ("existencias", o["existencias"] == "Por confirmar"), ("plazo", o["dias"] is None), ("garantía", o["garantia"] is None)) if falta]
-        if _tensiones(equipo) and familia(equipo)[:1] == ("inversor",) and not _tensiones(o["producto"]):
+        pedida = _tensiones(equipo) if familia(equipo)[:1] == ("inversor",) else set()
+        dada = _tensiones(o["producto"]) or tension_escrita("", o["producto"]) or set(o.get("red") or ())
+        sin_voltaje = bool(pedida and not dada)
+        if sin_voltaje:
             o["pendiente"].append("voltaje de la red")
         o["total"] = o["puntaje"] = None
         if (o["moneda"] or "COP") != "COP":
             o["estado"] = f"Cuesta {o['precio'] or '?'} {o['moneda']}: escríbelo en pesos"
         elif not o["precio"]:
             o["estado"] = "Pedir precio"
+        elif pedida and dada and not pedida & dada:
+            o["estado"] = "Es para otro voltaje de red"
         elif o["existencias"] == "Agotado":
             o["estado"] = "Agotado"
         elif o["unidades"] and o["unidades"] < cantidad:
@@ -521,6 +542,7 @@ def evaluar(ofertas, cantidad, iva=19.0, pesos=None, equipo=""):
             o["estado"] = "Comparable"
         if o["precio"] and (o["moneda"] or "COP") == "COP":
             o["total"] = round(o["precio"] * cantidad * (1 + iva / 100 if o["iva"] == "Más IVA" else 1) + (o["flete"] or 0))
+        o["_sin_voltaje"] = sin_voltaje
         salida.append(o)
     aptas = [o for o in salida if o["estado"] == "Comparable"]
     if aptas:
@@ -532,6 +554,8 @@ def evaluar(ofertas, cantidad, iva=19.0, pesos=None, equipo=""):
             partes = {"precio": menor / o["total"], "existencias": {"Disponible": 1, "Bajo pedido": .3}.get(o["existencias"], .5),
                       "entrega": min(plazos) / o["dias"] if o["dias"] else .5, "garantia": o["garantia"] / max(garantias) if o["garantia"] else .5}
             o["puntaje"] = round(sum(pesos[k] * v for k, v in partes.items()) / sum(pesos.values()) * 100, 1)
+            if o["_sin_voltaje"]:  # un inversor de otra tensión no sirve, por barato que sea
+                o["puntaje"] = round(o["puntaje"] * .7, 1)
             if len(aptas) >= 3 and o["precio"] < .65 * medio:
                 o["pendiente"].insert(0, "precio muy bajo frente a los demás: verifica que sea el mismo equipo")
     return sorted(salida, key=lambda o: (o["puntaje"] is None, -(o["puntaje"] or 0), o["total"] or 9e15))
