@@ -9,7 +9,9 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+import atencion
 import automatico
+import bot
 import compras
 import conocimiento as base
 import cotizador
@@ -28,7 +30,7 @@ import usuarios
 
 # Al actualizar en GitHub, Streamlit puede conservar en memoria la versión anterior de
 # estos archivos. Si alguno cambió desde que se cargó, se vuelve a cargar.
-for modulo in (marca, perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, compras, cotizador, taller, proveedores, usuarios):
+for modulo in (marca, perfiles, normas, motor, base, ia, solar, retie, automatico, libros, entregables, compras, cotizador, taller, proveedores, usuarios, bot, atencion):
     fecha = os.stat(modulo.__file__).st_mtime_ns
     if getattr(modulo, "FECHA_CARGA", None) != fecha:
         importlib.reload(modulo)
@@ -289,6 +291,8 @@ def conocimiento_de(perfil):
     """Documentos y lecciones que usa un especialista: los suyos y los de toda la empresa."""
     elementos = leer_base(perfil) + leer_base(base.GENERAL)
     documentos = [(e["nombre"], e["texto"]) for e in elementos if e["tipo"] == "doc"] + normas.GUIAS.get(perfil, [])
+    if perfil == "comercial" and all(n != bot.DOCUMENTO for n, _ in documentos):
+        documentos.append((bot.DOCUMENTO, bot.INFO))
     lecciones = [e["texto"] for e in sorted(elementos, key=lambda e: e["fecha"], reverse=True)
                  if e["tipo"] == "lec"]
     return documentos, lecciones
@@ -465,12 +469,12 @@ def pintar_mensaje(perfil, m, n, ultimo):
                 if st.button("Completar y descargar", key=f"cot_{perfil}_{n}", type="primary", icon=":material/table_view:"):
                     st.switch_page(next(x for x in CREAR if x.url_path == "excel"))
                 if puede("compras") and st.button("Ver ofertas y pedir lo que falta", key=f"cotc_{perfil}_{n}", icon=":material/storefront:"):
-                    st.switch_page(CREAR[0])
+                    st.switch_page(next(x for x in CREAR if x.url_path == "proveedores"))
         if m.get("compra"):
             if m["compra"] == estado.get("compra", {}).get("id"):
                 proveedores.mostrar(CTX, estado.compra, editable=False)
                 if st.button("Comparar, ajustar y pedir cotización", key=f"compra_{perfil}_{n}", type="primary", icon=":material/request_quote:"):
-                    st.switch_page(CREAR[0])
+                    st.switch_page(next(x for x in CREAR if x.url_path == "proveedores"))
             else:
                 st.caption("Esta búsqueda se reemplazó por una posterior.")
         pintar_proceso(m)
@@ -1165,8 +1169,9 @@ def crear_pagina_chat(perfil):
 PAGINAS = {p: crear_pagina_chat(p) for p in PERFILES}
 INICIO = st.Page(pagina_inicio, title="Inicio", icon=":material/home:", default=True)
 CTX = SimpleNamespace(disponibles=DISPONIBLES, formatos=FORMATOS, generar=pedir_texto, nombre_ia=nombre_ia, mostrar=mostrar,
-                      avisar=avisar, buscadoras=buscadoras, leer_archivo=leer_archivo, conocimiento_de=conocimiento_de, guardar=guardar_en_base, puede=puede)
+                      avisar=avisar, buscadoras=buscadoras, leer_archivo=leer_archivo, conocimiento_de=conocimiento_de, guardar=guardar_en_base, puede=puede, exponen=ias_que_exponen, paginas=PAGINAS)
 CREAR = [
+    st.Page(lambda: atencion.pagina(CTX), title="Bot de WhatsApp", icon=":material/forum:", url_path="bot-whatsapp"),
     st.Page(lambda: proveedores.pagina(CTX), title="Proveedores", icon=":material/storefront:", url_path="proveedores"),
     st.Page(lambda: taller.pagina_documentos(CTX), title="Documentos", icon=":material/description:", url_path="documentos"),
     st.Page(lambda: taller.pagina_solar(CTX), title="Diseño solar", icon=":material/architecture:", url_path="diseno-solar"),
@@ -1179,7 +1184,7 @@ AJUSTES = [
     st.Page(pagina_usuarios, title="Usuarios", icon=":material/group:", url_path="usuarios"),
 ]
 # Especialista que da derecho a cada herramienta. Documentos filtra adentro.
-REQUIERE = {"proveedores": {"compras"}, "diseno-solar": {"tecnico"}, "excel": {"financiero"}, "fichas": {"tecnico", "compras"},
+REQUIERE = {"bot-whatsapp": {"comercial"}, "proveedores": {"compras"}, "diseno-solar": {"tecnico"}, "excel": {"financiero"}, "fichas": {"tecnico", "compras"},
             "documentos": {d["perfil"] for d in entregables.DOCUMENTOS.values()}}
 
 
